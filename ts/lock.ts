@@ -3,7 +3,7 @@
  * - A lock file holds `<pid> <start time>\n`; a holder that no longer runs leaves a stale lock the next `lockFile` takes over
  * - The lock is per process: in-process callers sharing a path must queue themselves
  */
-import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { ifMissing, isBusy, MemoryStoreError } from "./util.ts";
 
@@ -43,13 +43,31 @@ export async function lockHeld(path: string): Promise<boolean> {
  * - A file that vanished is not removed: its holder released it, and a removal could delete a lock another process
  *   linked in that instant, giving two holders
  * - Only a file that exists and names no live holder is removed
+ * - The stale file is first renamed to a unique name and its content checked again: a rename moves whatever is at
+ *   `path` now, so a lock another process linked after our read is detected (and put back) instead of deleted blindly
  */
 async function clearStaleLock(path: string): Promise<boolean> {
   const text = await ifMissing(readFile(path, "utf8"), null);
   if (text === null) return true;
   if (await isHolderAlive(text)) return false;
-  await rm(path, { force: true });
-  return true;
+  const claimed = `${path}.${process.pid}.${crypto.randomUUID()}.stale`;
+  try {
+    await rename(path, claimed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
+  }
+  const claimedText = await readFile(claimed, "utf8");
+  if (!(await isHolderAlive(claimedText))) {
+    await rm(claimed, { force: true });
+    return true;
+  }
+  // A live holder linked in between: give its lock back unless yet another lock took the place.
+  await link(claimed, path).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  });
+  await rm(claimed, { force: true });
+  return false;
 }
 
 /** Takes the lock file `path` for this process; throws MemoryStoreError("busy", busy) while a live process holds it. */
