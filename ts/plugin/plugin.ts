@@ -122,18 +122,44 @@ export async function renderMemoryStore(
 
 async function renderPlugin(plugin: Plugin, store: PluginStore, options: StoreOptions): Promise<RenderedFile[]> {
   checkPlugin(plugin);
-  const files = await logFiles(plugin, store.memoryStore, options);
+  const states = await logStates(plugin, store.memoryStore, options);
+  const rendered: Record<string, unknown> = await plugin.render(states, store);
+  return Object.entries(rendered).map(([path, text]) => {
+    if (typeof text !== "string") throw invalid(plugin, `text of ${path} is no string`);
+    return { path, text };
+  });
+}
+
+/** The staleness pass: per log key its items and stale ids; creates no directory. */
+async function logStates(plugin: Plugin, memoryStore: string, options: StoreOptions): Promise<Record<string, PluginLogState>> {
+  const files = await logFiles(plugin, memoryStore, options);
   const states: Record<string, PluginLogState> = {};
   for (const [key, file] of Object.entries(files)) {
     const { record, schemas } = plugin.logs[key]!;
     const items = await new Log(record, file, schemas).state();
     states[key] = { items, staleIds: await staleIds(plugin, key, items) };
   }
-  const rendered: Record<string, unknown> = await plugin.render(states, store);
-  return Object.entries(rendered).map(([path, text]) => {
-    if (typeof text !== "string") throw invalid(plugin, `text of ${path} is no string`);
-    return { path, text };
-  });
+  return states;
+}
+
+/** One stale item: the plugin's `name`, the log's key in `plugin.logs`, the item. */
+export interface StaleItem {
+  plugin: string;
+  log: string;
+  item: Item;
+}
+
+/** The items the plugins' `isStale` answers true for, in the order of plugins, log keys, items. Renders and writes nothing. */
+export async function staleItems(memoryStore: string, plugins: readonly Plugin[], options: StoreOptions = {}): Promise<StaleItem[]> {
+  for (const plugin of plugins) checkPlugin(plugin);
+  const stale: StaleItem[] = [];
+  for (const plugin of plugins) {
+    const states = await logStates(plugin, memoryStore, options);
+    for (const [log, { items, staleIds }] of Object.entries(states)) {
+      for (const item of items) if (staleIds.has(item.id)) stale.push({ plugin: plugin.name, log, item });
+    }
+  }
+  return stale;
 }
 
 async function staleIds(plugin: Plugin, logName: string, items: Item[]): Promise<Set<string>> {

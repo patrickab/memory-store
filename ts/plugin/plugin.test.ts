@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Log, line, record, type Item } from "../log/index.ts";
 import { applyMemoryOps, createMemoryStore, readMemories, readMemory } from "../store/index.ts";
 import { MemoryStoreError } from "../util.ts";
-import { pluginLogs, renderMemoryStore, type Plugin, type PluginLogState } from "./index.ts";
+import { pluginLogs, renderMemoryStore, staleItems, type Plugin, type PluginLogState } from "./index.ts";
 
 const note = record("note", { describe: "a note", fields: { title: line() } });
 
@@ -225,4 +225,70 @@ test("a rejecting renderer leaves the target directory uncreated", async () => {
 
   expect(await rejection(renderMemoryStore("demo", target, [notesPlugin(), failing], options))).toBe(failure);
   expect(stat(target)).rejects.toThrow();
+});
+
+const throwingRender = (): never => {
+  throw new Error("render must not be called");
+};
+
+async function addNotes(plugin: Plugin, logName: string, count: number): Promise<Item[]> {
+  const log = (await pluginLogs(plugin, "demo", options))[logName]!;
+  const items: Item[] = [];
+  for (let index = 0; index < count; index++) items.push(await log.add({ title: `${logName} ${index}` }, "tester"));
+  return items;
+}
+
+test("staleItems lists the stale items in plugin, log and item order without rendering", async () => {
+  const first: Plugin = {
+    name: "first",
+    logs: { a: { record: note, path: "run/a", schemas: {} }, b: { record: note, path: "run/b", schemas: {} } },
+    render: throwingRender,
+  };
+  const a = await addNotes(first, "a", 3);
+  const b = await addNotes(first, "b", 2);
+  first.isStale = (item, logName) => logName === "b" || item.id === a[1]!.id;
+  const second: Plugin = { name: "second", logs: { s: { record: note, path: "run/s", schemas: {} } }, render: throwingRender };
+  await addNotes(second, "s", 2);
+  const third: Plugin = { name: "third", logs: { t: { record: note, path: "run/t", schemas: {} } }, render: throwingRender, isStale: () => true };
+  const [t] = await addNotes(third, "t", 1);
+
+  const result = await staleItems("demo", [first, second, third], options);
+
+  const logA = new Log(note, join(root, "demo", "run", "a.jsonl"), {});
+  const logB = new Log(note, join(root, "demo", "run", "b.jsonl"), {});
+  const logT = new Log(note, join(root, "demo", "run", "t.jsonl"), {});
+  expect(result).toEqual([
+    { plugin: "first", log: "a", item: (await logA.get(a[1]!.id))! },
+    { plugin: "first", log: "b", item: (await logB.get(b[0]!.id))! },
+    { plugin: "first", log: "b", item: (await logB.get(b[1]!.id))! },
+    { plugin: "third", log: "t", item: (await logT.get(t!.id))! },
+  ]);
+});
+
+test("staleItems returns nothing when no item is stale", async () => {
+  const neverStale = notesPlugin("run/notes", { isStale: () => false, render: throwingRender });
+  await addNotes(neverStale, "notes", 2);
+  const unwritten = notesPlugin("run/missing/notes", { isStale: () => true });
+  const cases: [string, Plugin[]][] = [
+    ["always false", [neverStale]],
+    ["no plugins", []],
+    ["never-written log", [unwritten]],
+  ];
+  for (const [name, plugins] of cases) expect([name, await staleItems("demo", plugins, options)]).toEqual([name, []]);
+  expect(await exists(join(root, "demo", "run", "missing"))).toBe(false);
+});
+
+test("staleItems rejects missing stores, invalid declarations, undeclared paths and throwing checks", async () => {
+  const calls: string[] = [];
+  const recording = notesPlugin("run/notes", { isStale: (item) => (calls.push(item.id), false) });
+  await addNotes(recording, "notes", 1);
+  const { render: _render, ...renderless } = notesPlugin();
+  const failure = new Error("check failed");
+  const throwing = notesPlugin("run/notes", { isStale: () => { throw failure; } });
+
+  expect(await errorCode(staleItems("absent", [notesPlugin()], options))).toBe("memory_store_missing");
+  expect(await errorCode(staleItems("demo", [recording, renderless as Plugin], options))).toBe("invalid");
+  expect(calls).toEqual([]);
+  expect(await errorCode(staleItems("demo", [notesPlugin("elsewhere/notes")], options))).toBe("undeclared_directory");
+  expect(await rejection(staleItems("demo", [throwing], options))).toBe(failure);
 });
