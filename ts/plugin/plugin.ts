@@ -25,14 +25,21 @@ export interface PluginLogState {
   staleIds: ReadonlySet<string>;
 }
 
+/** The memory_store being rendered, as the arguments of the store's read API. */
+export interface PluginStore {
+  memoryStore: string;
+  /** The resolved root directory. */
+  root: string;
+}
+
 /** A plugin: a plain object. No base class, no registration. */
 export interface Plugin {
   /** Names the plugin in error messages; non-empty. */
   name: string;
   /** Its logs, keyed by a name the plugin chooses. */
   logs: Record<string, PluginLog>;
-  /** Its markdown files from the state of its logs: target-relative path -> the file's whole text. Synchronous, no I/O. */
-  render(logs: Record<string, PluginLogState>): Record<string, string>;
+  /** Its markdown files from the state of its logs: target-relative path -> the file's whole text. It may read the store's memories and documents with `store`; it writes nothing. */
+  render(logs: Record<string, PluginLogState>, store: PluginStore): Record<string, string> | Promise<Record<string, string>>;
   /** Optional staleness check: whether `item` of the log `logName` no longer holds. */
   isStale?(item: Item, logName: string): boolean | Promise<boolean>;
 }
@@ -106,22 +113,23 @@ export async function renderMemoryStore(
   plugins: readonly Plugin[],
   options: StoreOptions = {},
 ): Promise<RenderedFiles> {
+  const store: PluginStore = { memoryStore, root: resolveRoot(options.root) };
   const files: RenderedFile[] = [];
-  for (const plugin of plugins) files.push(...(await renderPlugin(plugin, memoryStore, options)));
+  for (const plugin of plugins) files.push(...(await renderPlugin(plugin, store, options)));
   checkRenderedFiles(files);
   return writeChangedFiles(targetDir, files);
 }
 
-async function renderPlugin(plugin: Plugin, memoryStore: string, options: StoreOptions): Promise<RenderedFile[]> {
+async function renderPlugin(plugin: Plugin, store: PluginStore, options: StoreOptions): Promise<RenderedFile[]> {
   checkPlugin(plugin);
-  const files = await logFiles(plugin, memoryStore, options);
+  const files = await logFiles(plugin, store.memoryStore, options);
   const states: Record<string, PluginLogState> = {};
   for (const [key, file] of Object.entries(files)) {
     const { record, schemas } = plugin.logs[key]!;
     const items = await new Log(record, file, schemas).state();
     states[key] = { items, staleIds: await staleIds(plugin, key, items) };
   }
-  const rendered: Record<string, unknown> = plugin.render(states);
+  const rendered: Record<string, unknown> = await plugin.render(states, store);
   return Object.entries(rendered).map(([path, text]) => {
     if (typeof text !== "string") throw invalid(plugin, `text of ${path} is no string`);
     return { path, text };

@@ -5,5 +5,6 @@ export {
   type Plugin,
   type PluginLog,
   type PluginLogState,
+  type PluginStore,
   type RenderedFiles,
 } from "./plugin.ts";

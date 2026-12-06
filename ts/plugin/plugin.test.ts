@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Log, line, record, type Item } from "../log/index.ts";
-import { createMemoryStore } from "../store/index.ts";
+import { applyMemoryOps, createMemoryStore, readMemories, readMemory } from "../store/index.ts";
 import { MemoryStoreError } from "../util.ts";
 import { pluginLogs, renderMemoryStore, type Plugin, type PluginLogState } from "./index.ts";
 
@@ -194,4 +194,35 @@ test("renderMemoryStore renders a never-written log without creating its directo
   expect(result.written).toEqual(["NOTES.md"]);
   expect(await readFile(join(target, "NOTES.md"), "utf8")).toBe("");
   expect(await exists(join(root, "demo", "run", "sub"))).toBe(false);
+});
+
+test("an async renderer reads the store's memory and document through its store argument", async () => {
+  await applyMemoryOps("demo", [
+    { op: "add", path: "facts", text: "the fact text", description: "facts" },
+    { op: "write_doc", path: "notes.md", text: "the document text" },
+  ], options);
+  let received: unknown;
+  const plugin = notesPlugin("run/notes", {
+    render: async (_logs, store) => {
+      received = store;
+      const memory = await readMemory(store.memoryStore, "facts", { root: store.root });
+      const document = await readMemories(store.memoryStore, ["notes.md"], { root: store.root });
+      return { "OUT.md": `${JSON.stringify(memory)}\n${JSON.stringify(document)}` };
+    },
+  });
+
+  await renderMemoryStore("demo", target, [plugin], options);
+
+  expect(received).toEqual({ memoryStore: "demo", root });
+  const text = await readFile(join(target, "OUT.md"), "utf8");
+  expect(text).toContain("the fact text");
+  expect(text).toContain("the document text");
+});
+
+test("a rejecting renderer leaves the target directory uncreated", async () => {
+  const failure = new Error("render failed");
+  const failing = notesPlugin("run/notes", { name: "failing", render: () => Promise.reject(failure) });
+
+  expect(await rejection(renderMemoryStore("demo", target, [notesPlugin(), failing], options))).toBe(failure);
+  expect(stat(target)).rejects.toThrow();
 });
