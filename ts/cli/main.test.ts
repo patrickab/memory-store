@@ -247,3 +247,70 @@ describe("render", () => {
     await rm(emptyRoot, { recursive: true });
   });
 });
+
+describe("stale", () => {
+  const LIBRARY_PATH = join(import.meta.dir, "..", "index.ts");
+  let moduleDirectory: string;
+  let moduleCount = 0;
+  beforeEach(async () => {
+    moduleDirectory = await mkdtemp(join(tmpdir(), "memory-store-plugins-"));
+    await cli("create", "demo", "run");
+  });
+  afterEach(async () => {
+    await rm(moduleDirectory, { recursive: true, force: true });
+  });
+
+  async function writeModule(plugin: string): Promise<string> {
+    moduleCount += 1;
+    const modulePath = join(moduleDirectory, `stale-plugin-${moduleCount}.ts`);
+    const header = `import { line, record } from ${JSON.stringify(LIBRARY_PATH)};\n`;
+    await Bun.write(modulePath, `${header}export default ${plugin};\n`);
+    return modulePath;
+  }
+
+  const pluginSource = (isStale: string) => `{
+    name: "notes",
+    logs: { entries: { record: record("note", { describe: "a note", fields: { title: line() } }), path: "run/notes", schemas: {} } },
+    render: () => ({}),
+    ${isStale}
+  }`;
+
+  test("prints stale items as JSON lines", async () => {
+    const withCheck = await writeModule(pluginSource('isStale: (item) => item.title.startsWith("old"),'));
+    const withoutCheck = await writeModule(pluginSource(""));
+    const { pluginLogs } = await import("../plugin/index.ts");
+    const logs = await pluginLogs((await import(withCheck)).default, "demo", { root });
+    const titles = ["old one", "fresh", "old two"];
+    const ids: string[] = [];
+    for (const title of titles) ids.push((await logs.entries!.add({ title }, "tester")).id);
+
+    const output = await cli("stale", "demo", "--plugin", withCheck, "--plugin", withoutCheck);
+    expect(output.exitCode).toBe(0);
+    expect(output.stderr).toBe("");
+    const entries = output.stdout.trimEnd().split("\n").map((line) => JSON.parse(line));
+    expect(entries.map((entry) => [entry.plugin, entry.log, entry.item.id, entry.item.title])).toEqual([
+      ["notes", "entries", ids[0], "old one"],
+      ["notes", "entries", ids[2], "old two"],
+    ]);
+
+    expect(await cli("stale", "demo", "--plugin", withoutCheck)).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+  });
+
+  test("failures", async () => {
+    const valid = await writeModule(pluginSource(""));
+    const missing = join(moduleDirectory, "missing.ts");
+    const cases: [string[], number, string][] = [
+      [["stale", "demo"], 2, "memory-store: error: "],
+      [["stale", "--plugin", valid], 2, "memory-store: error: "],
+      [["stale", "demo", "extra", "--plugin", valid], 2, "memory-store: error: "],
+      [["stale", "demo", "--plugin", missing], 1, "error: invalid_plugin: "],
+      [["stale", "nostore", "--plugin", valid], 1, "error: memory_store_missing: "],
+    ];
+    for (const [argv, exitCode, prefix] of cases) {
+      const output = await cli(...argv);
+      expect(output.exitCode).toBe(exitCode);
+      expect(output.stdout).toBe("");
+      expect(output.stderr.trimEnd().split("\n").at(exitCode === 2 ? -1 : 0)).toStartWith(prefix);
+    }
+  });
+});

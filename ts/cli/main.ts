@@ -3,7 +3,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { renderMemoryStore, type Plugin } from "../plugin/index.ts";
+import { renderMemoryStore, staleItems, type Plugin } from "../plugin/index.ts";
 import {
   applyMemoryOps, createMemoryStore, listMemories, readMemories, renderList, type MemoryOpResult,
 } from "../store/index.ts";
@@ -18,13 +18,14 @@ const USAGE = `usage:
   memory-store [--root <dir>] read [--no-ids] <memory_store> <path>...
   memory-store [--root <dir>] apply <memory_store> [--ops <json>]
   memory-store [--root <dir>] render <memory_store> <dir> --plugin <module>...
+  memory-store [--root <dir>] stale <memory_store> --plugin <module>...
   memory-store -h | --help
 
 File-based memory for agents.
   --root <dir>   root directory (default: MEMORY_STORE_ROOT or ~/.pi/memory_store)
   --no-ids       read: omit fact ids
   --ops <json>   apply: the JSON list of ops (default: stdin)
-  --plugin <module>  render: a plugin module file, repeatable
+  --plugin <module>  render, stale: a plugin module file, repeatable
 `;
 
 const OPTIONS = {
@@ -100,8 +101,9 @@ async function loadPlugins(modulePath: string): Promise<Plugin[]> {
   return [module.default].flat() as Plugin[];
 }
 
-async function render([memoryStore, targetDir]: string[], values: Values): Promise<CliOutput> {
-  if (!values.plugin) throw new UsageError("render needs at least one --plugin");
+/** The plugins of all `--plugin` modules; a missing option is a usage error, a bad module an `invalid_plugin` failure. */
+async function loadPluginsOf(command: string, values: Values): Promise<Plugin[] | CliOutput> {
+  if (!values.plugin) throw new UsageError(`${command} needs at least one --plugin`);
   const plugins: Plugin[] = [];
   try {
     for (const modulePath of values.plugin) plugins.push(...(await loadPlugins(modulePath)));
@@ -109,6 +111,19 @@ async function render([memoryStore, targetDir]: string[], values: Values): Promi
     if (error instanceof PluginLoadError) return failure(`error: invalid_plugin: ${error.message}\n`);
     throw error;
   }
+  return plugins;
+}
+
+async function stale([memoryStore]: string[], values: Values): Promise<CliOutput> {
+  const plugins = await loadPluginsOf("stale", values);
+  if (!Array.isArray(plugins)) return plugins;
+  const staleEntries = await staleItems(memoryStore!, plugins, { root: values.root });
+  return success(staleEntries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+}
+
+async function render([memoryStore, targetDir]: string[], values: Values): Promise<CliOutput> {
+  const plugins = await loadPluginsOf("render", values);
+  if (!Array.isArray(plugins)) return plugins;
   const rendered = await renderMemoryStore(memoryStore!, targetDir!, plugins, { root: values.root });
   const lines = [
     ...rendered.written.map((path) => [path, `written ${path}`]),
@@ -139,6 +154,7 @@ const COMMANDS: Record<string, Command> = {
   },
   apply: { minArgs: 1, maxArgs: 1, options: ["ops"], run: apply },
   render: { minArgs: 2, maxArgs: 2, options: ["plugin"], run: render },
+  stale: { minArgs: 1, maxArgs: 1, options: ["plugin"], run: stale },
 };
 
 function parse(argv: readonly string[]): { command: Command; args: string[]; values: Values } {
