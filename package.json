@@ -2,6 +2,12 @@
   "name": "memory-store",
   "private": true,
   "type": "module",
+  "bin": {
+    "memory-store": "ts/cli/main.ts"
+  },
+  "exports": {
+    ".": "./ts/index.ts"
+  },
   "scripts": {
     "test": "bun test",
     "types": "tsc --noEmit"
