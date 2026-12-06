@@ -1,0 +1,13 @@
+# memory-store: file-based memory for agents. TypeScript (Bun) under ts/, the Python package under src/ until it is retired.
+hooks:
+  after_create:
+    - [bun, install, --frozen-lockfile]
+  after_merge:
+    - [bun, install, --frozen-lockfile]
+gates:
+  - [bun, run, types]
+task_gates: []
+merge_gates:
+  - [bun, run, types]
+  - [bash, -c, "bun test 2>&1 | tail -40; exit ${PIPESTATUS[0]}"]
+  - [bash, -c, "test ! -f pyproject.toml || uv run --quiet pytest -q 2>&1 | tail -30"]
