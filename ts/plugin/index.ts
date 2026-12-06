@@ -1,2 +1,9 @@
-/** Plugin surface: wave ts/plugin exports the plugin seam here. */
-export {};
+/** Plugin surface: plugins declare logs and a renderer; the library opens and renders them. */
+export {
+  pluginLogs,
+  renderMemoryStore,
+  type Plugin,
+  type PluginLog,
+  type PluginLogState,
+  type RenderedFiles,
+} from "./plugin.ts";
