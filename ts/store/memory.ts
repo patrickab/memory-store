@@ -1,4 +1,4 @@
-/** The memory file as the Python store reads and writes it (port of src/memory_store/store.py:44-142).
+/** The memory file as the Python store reads and writes it.
  *
  * Provides strict reading, the stable dump, active facts, ids and timestamps; knows nothing of stores, roots or locks.
  */
@@ -65,7 +65,7 @@ async function readMemoryText(file: string): Promise<string | null> {
   }
 }
 
-/** The parsed, checked memory; null when the file is missing; corrupt per store.py:90-110. */
+/** The parsed, checked memory; null when the file is missing; throws corrupt on an invalid file. */
 export async function loadMemory(file: string): Promise<MemoryFile | null> {
   const text = await readMemoryText(file);
   if (text === null) return null;

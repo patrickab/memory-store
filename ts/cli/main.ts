@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** The memory-store command (port of src/memory_store/cli.py): parses argv, makes one store call, renders its result. */
+/** The memory-store command: parses argv, makes one store call, renders its result. */
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";

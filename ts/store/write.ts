@@ -1,4 +1,4 @@
-/** The mutating store operations: create, apply ops, move (port of src/memory_store/store.py:145-175, :304-453).
+/** The mutating store operations: create, apply ops, move.
  *
  * Every operation runs under the one pid lock of its root (`<root>/.locks/root.pidlock`); there are no per-file locks.
  */

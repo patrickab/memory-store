@@ -1,4 +1,4 @@
-/** Path validation and resolution: segments, root, memory_stores, writable targets (port of src/memory_store/paths.py). */
+/** Path validation and resolution: segments, root, memory_stores, writable targets. */
 import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";

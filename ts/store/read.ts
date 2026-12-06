@@ -1,4 +1,4 @@
-/** Listing and reading of memory_stores: port of src/memory_store/store.py:178-301; takes no lock and writes nothing. */
+/** Listing and reading of memory_stores; takes no lock and writes nothing. */
 import { readdir, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { MemoryStoreError } from "../util.ts";
