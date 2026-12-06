@@ -1,0 +1,149 @@
+/** Path validation and resolution: segments, root, memory_stores, writable targets (port of src/memory_store/paths.py). */
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { MemoryStoreError } from "../util.ts";
+
+export const MARKER = ".memory_store";
+export const LOCKS_DIR = ".locks";
+const SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+/** Options of every store call. */
+export interface StoreOptions { root?: string }
+
+function expandHome(path: string): string {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  return path;
+}
+
+export function defaultRoot(): string {
+  const env = process.env.MEMORY_STORE_ROOT;
+  return env ? expandHome(env) : join(homedir(), ".pi", "memory_store");
+}
+
+export function resolveRoot(root: string | undefined): string {
+  return root !== undefined ? expandHome(root) : defaultRoot();
+}
+
+/** Python repr() of a value in an error message, strings in single quotes. */
+function repr(value: unknown): string {
+  if (typeof value === "string") return `'${value}'`;
+  if (value === null || value === undefined) return "None";
+  return String(value);
+}
+
+/** Split a relative `/` path into validated segments; leading-dot segments cannot be addressed. */
+export function splitPath(path: unknown): string[] {
+  if (typeof path !== "string" || !path) {
+    throw new MemoryStoreError("invalid_path", `path must be a non-empty string: ${repr(path)}`);
+  }
+  if (path.startsWith("/")) throw new MemoryStoreError("invalid_path", `absolute paths are not allowed: ${path}`);
+  const segments = path.split("/");
+  for (const segment of segments) {
+    if (!SEGMENT.test(segment) || segment.startsWith(".")) {
+      throw new MemoryStoreError("invalid_path", `invalid segment ${repr(segment)} in ${path}`);
+    }
+  }
+  return segments;
+}
+
+export async function isFile(path: string): Promise<boolean> {
+  return stat(path).then((stats) => stats.isFile(), () => false);
+}
+
+export async function isDirectory(path: string): Promise<boolean> {
+  return stat(path).then((stats) => stats.isDirectory(), () => false);
+}
+
+export async function isMemoryStore(folder: string): Promise<boolean> {
+  return isFile(join(folder, MARKER));
+}
+
+function isAbsentError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/** Python's non-strict Path.resolve(): symlinks resolved for the existing part, the rest appended as written. */
+async function resolveLoosely(path: string): Promise<string> {
+  const absolute = resolve(path);
+  try {
+    return await realpath(absolute);
+  } catch (error) {
+    if (!isAbsentError(error)) throw error;
+  }
+  const parent = dirname(absolute);
+  const isDanglingLink = await lstat(absolute).then((stats) => stats.isSymbolicLink(), () => false);
+  if (isDanglingLink) return resolveLoosely(resolve(parent, await readlink(absolute)));
+  if (parent === absolute) return absolute;
+  return join(await resolveLoosely(parent), basename(absolute));
+}
+
+/** `path` unchanged; refuses it when symlinks take it out of the (resolved) root. */
+export async function insideRoot(root: string, path: string): Promise<string> {
+  const resolvedPath = await resolveLoosely(path);
+  const resolvedRoot = await resolveLoosely(root);
+  const isInside = resolvedPath === resolvedRoot || resolvedPath.startsWith(resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep);
+  if (!isInside) throw new MemoryStoreError("invalid_path", `${relative(root, path)} leaves the root through a symlink`);
+  return path;
+}
+
+export async function storeDir(root: string, memoryStore: string): Promise<string> {
+  const folder = await insideRoot(root, join(root, ...splitPath(memoryStore)));
+  if (!(await isMemoryStore(folder))) {
+    throw new MemoryStoreError("memory_store_missing", `no memory_store at ${memoryStore}`);
+  }
+  return folder;
+}
+
+export async function readDirectories(store: string): Promise<string[]> {
+  const marker = join(store, MARKER);
+  let text: string;
+  try {
+    text = await readFile(marker, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new MemoryStoreError("memory_store_missing", `no marker in ${store}`);
+    }
+    throw error;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    throw new MemoryStoreError("corrupt", `${marker}: invalid JSON: ${(error as Error).message}`);
+  }
+  const isObject = typeof data === "object" && data !== null && !Array.isArray(data);
+  const directories = isObject ? (data as Record<string, unknown>).directories : undefined;
+  const isStringList = Array.isArray(directories) && directories.every((directory) => typeof directory === "string");
+  if (!isStringList) throw new MemoryStoreError("corrupt", `${marker}: 'directories' must be a list of strings`);
+  return directories;
+}
+
+export function isDocument(path: string): boolean {
+  return path.endsWith(".md");
+}
+
+/** File of a memory (`<path>.json`) or a document (`<path>`, ends `.md`). */
+export function targetFile(store: string, segments: readonly string[]): string {
+  const last = segments[segments.length - 1]!;
+  if (last.endsWith(".md")) return join(store, ...segments);
+  return join(store, ...segments.slice(0, -1), `${last}.json`);
+}
+
+/** Writes go to the memory_store top level or inside a declared directory, never into a nested memory_store. */
+export async function checkWritable(store: string, segments: readonly string[]): Promise<void> {
+  if (segments.length === 1) return;
+  const first = segments[0]!;
+  if (!(await readDirectories(store)).includes(first)) {
+    throw new MemoryStoreError("undeclared_directory", `${first} is not a declared directory`);
+  }
+  let folder = store;
+  for (const segment of segments.slice(0, -1)) {
+    folder = join(folder, segment);
+    if (await isMemoryStore(folder)) {
+      throw new MemoryStoreError("undeclared_directory", `${relative(store, folder)} is a nested memory_store`);
+    }
+  }
+}
