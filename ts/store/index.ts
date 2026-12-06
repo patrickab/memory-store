@@ -9,3 +9,13 @@ export {
   type MemoryOp,
   type MemoryOpResult,
 } from "./write.ts";
+export {
+  listMemories,
+  readMemories,
+  readMemory,
+  renderList,
+  type DocumentEntry,
+  type Memory,
+  type MemoryEntry,
+  type MemoryListing,
+} from "./read.ts";
