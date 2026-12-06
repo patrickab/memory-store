@@ -1,6 +1,9 @@
 #!/usr/bin/env bun
 /** The memory-store command (port of src/memory_store/cli.py): parses argv, makes one store call, renders its result. */
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { renderMemoryStore, type Plugin } from "../plugin/index.ts";
 import {
   applyMemoryOps, createMemoryStore, listMemories, readMemories, renderList, type MemoryOpResult,
 } from "../store/index.ts";
@@ -14,22 +17,25 @@ const USAGE = `usage:
   memory-store [--root <dir>] ls [<memory_store> [<path>]]
   memory-store [--root <dir>] read [--no-ids] <memory_store> <path>...
   memory-store [--root <dir>] apply <memory_store> [--ops <json>]
+  memory-store [--root <dir>] render <memory_store> <dir> --plugin <module>...
   memory-store -h | --help
 
 File-based memory for agents.
   --root <dir>   root directory (default: MEMORY_STORE_ROOT or ~/.pi/memory_store)
   --no-ids       read: omit fact ids
   --ops <json>   apply: the JSON list of ops (default: stdin)
+  --plugin <module>  render: a plugin module file, repeatable
 `;
 
 const OPTIONS = {
   root: { type: "string" },
   "no-ids": { type: "boolean" },
   ops: { type: "string" },
+  plugin: { type: "string", multiple: true },
   help: { type: "boolean", short: "h" },
 } as const;
 
-type Values = { root?: string; "no-ids"?: boolean; ops?: string };
+type Values = { root?: string; "no-ids"?: boolean; ops?: string; plugin?: string[] };
 
 /** The thrown usage error: exit 2 with the usage text. */
 class UsageError extends Error {}
@@ -79,6 +85,40 @@ async function apply(args: string[], values: Values, readStdin: () => Promise<st
   return success(stdout);
 }
 
+/** A plugin module that cannot be loaded: printed as `invalid_plugin`. */
+class PluginLoadError extends Error {}
+
+/** The plugins of the module file `modulePath`: its default export, one plugin or a list. */
+async function loadPlugins(modulePath: string): Promise<Plugin[]> {
+  let module: { default?: unknown };
+  try {
+    module = await import(pathToFileURL(resolve(modulePath)).href);
+  } catch (error) {
+    throw new PluginLoadError(`${modulePath}: ${(error as Error).message}`);
+  }
+  if (module.default === undefined) throw new PluginLoadError(`${modulePath}: no default export`);
+  return [module.default].flat() as Plugin[];
+}
+
+async function render([memoryStore, targetDir]: string[], values: Values): Promise<CliOutput> {
+  if (!values.plugin) throw new UsageError("render needs at least one --plugin");
+  const plugins: Plugin[] = [];
+  try {
+    for (const modulePath of values.plugin) plugins.push(...(await loadPlugins(modulePath)));
+  } catch (error) {
+    if (error instanceof PluginLoadError) return failure(`error: invalid_plugin: ${error.message}\n`);
+    throw error;
+  }
+  const rendered = await renderMemoryStore(memoryStore!, targetDir!, plugins, { root: values.root });
+  const lines = [
+    ...rendered.written.map((path) => [path, `written ${path}`]),
+    ...rendered.unchanged.map((path) => [path, `unchanged ${path}`]),
+  ];
+  if (lines.length === 0) return success("(no files)\n");
+  lines.sort(([first], [second]) => (first! < second! ? -1 : 1));
+  return success(lines.map(([, text]) => `${text}\n`).join(""));
+}
+
 const COMMANDS: Record<string, Command> = {
   create: {
     minArgs: 1, maxArgs: Infinity, options: [],
@@ -98,6 +138,7 @@ const COMMANDS: Record<string, Command> = {
       success(await readMemories(memoryStore!, paths, { root: values.root, ids: !values["no-ids"] })),
   },
   apply: { minArgs: 1, maxArgs: 1, options: ["ops"], run: apply },
+  render: { minArgs: 2, maxArgs: 2, options: ["plugin"], run: render },
 };
 
 function parse(argv: readonly string[]): { command: Command; args: string[]; values: Values } {
@@ -112,7 +153,7 @@ function parse(argv: readonly string[]): { command: Command; args: string[]; val
   const command = COMMANDS[name];
   if (!command) throw new UsageError(`unknown command '${name}'`);
   const values: Values = parsed.values;
-  for (const option of ["no-ids", "ops"] as const) {
+  for (const option of ["no-ids", "ops", "plugin"] as const) {
     const isForeignOption = values[option] !== undefined && !command.options.includes(option);
     if (isForeignOption) throw new UsageError(`${name} does not take --${option}`);
   }
