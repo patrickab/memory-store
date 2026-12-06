@@ -224,7 +224,7 @@ test("a rejecting renderer leaves the target directory uncreated", async () => {
   const failing = notesPlugin("run/notes", { name: "failing", render: () => Promise.reject(failure) });
 
   expect(await rejection(renderMemoryStore("demo", target, [notesPlugin(), failing], options))).toBe(failure);
-  expect(stat(target)).rejects.toThrow();
+  expect(await exists(target)).toBe(false);
 });
 
 const throwingRender = (): never => {
