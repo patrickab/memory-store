@@ -42,6 +42,15 @@ export interface Plugin {
   render(logs: Record<string, PluginLogState>, store: PluginStore): Record<string, string> | Promise<Record<string, string>>;
   /** Optional staleness check: whether `item` of the log `logName` no longer holds. */
   isStale?(item: Item, logName: string): boolean | Promise<boolean>;
+  /** Optional extra staleness: stale things that are no log items, e.g. facts of the store's memories. */
+  stale?(store: PluginStore): StaleEntry[] | Promise<StaleEntry[]>;
+}
+
+/** A stale thing a plugin's `stale` reports. */
+export interface StaleEntry {
+  id: string;
+  reason: string;
+  item?: Item;
 }
 
 /** Target-relative paths, each list sorted; every rendered file is in exactly one list. */
@@ -70,6 +79,7 @@ function checkPlugin(plugin: unknown): asserts plugin is Plugin {
   if (!isPlainObject(plugin.logs)) throw invalid(plugin, "logs must be a plain object");
   if (typeof plugin.render !== "function") throw invalid(plugin, "render must be a function");
   if (plugin.isStale !== undefined && typeof plugin.isStale !== "function") throw invalid(plugin, "isStale must be a function");
+  if (plugin.stale !== undefined && typeof plugin.stale !== "function") throw invalid(plugin, "stale must be a function");
   for (const [key, log] of Object.entries(plugin.logs as Record<string, unknown>)) {
     const isLog = isObject(log) && isObject(log.record) && typeof log.path === "string" && isObject(log.schemas);
     if (!isLog) throw invalid(plugin, `log ${key} needs an object record, a string path and an object schemas`);
@@ -149,15 +159,30 @@ export interface StaleItem {
   item: Item;
 }
 
-/** The items the plugins' `isStale` answers true for, in the order of plugins, log keys, items. Renders and writes nothing. */
-export async function staleItems(memoryStore: string, plugins: readonly Plugin[], options: StoreOptions = {}): Promise<StaleItem[]> {
+/** One entry of a plugin's `stale`, with the plugin's `name`. */
+export interface PluginStaleEntry extends StaleEntry {
+  plugin: string;
+}
+
+/**
+ * The items the plugins' `isStale` answers true for, in the order of plugins, log keys, items,
+ * each plugin's `stale` entries after its items. Renders and writes nothing.
+ */
+export async function staleItems(
+  memoryStore: string,
+  plugins: readonly Plugin[],
+  options: StoreOptions = {},
+): Promise<(StaleItem | PluginStaleEntry)[]> {
   for (const plugin of plugins) checkPlugin(plugin);
-  const stale: StaleItem[] = [];
+  const store: PluginStore = { memoryStore, root: resolveRoot(options.root) };
+  const stale: (StaleItem | PluginStaleEntry)[] = [];
   for (const plugin of plugins) {
     const states = await logStates(plugin, memoryStore, options);
     for (const [log, { items, staleIds }] of Object.entries(states)) {
       for (const item of items) if (staleIds.has(item.id)) stale.push({ plugin: plugin.name, log, item });
     }
+    const extraEntries = plugin.stale ? await plugin.stale(store) : [];
+    stale.push(...extraEntries.map((entry) => ({ plugin: plugin.name, ...entry })));
   }
   return stale;
 }

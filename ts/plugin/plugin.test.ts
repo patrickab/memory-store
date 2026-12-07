@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Log, line, record, type Item } from "../log/index.ts";
 import { applyMemoryOps, createMemoryStore, readMemories, readMemory } from "../store/index.ts";
 import { MemoryStoreError } from "../util.ts";
-import { pluginLogs, renderMemoryStore, staleItems, type Plugin, type PluginLogState } from "./index.ts";
+import { pluginLogs, renderMemoryStore, staleItems, type Plugin, type PluginLogState, type PluginStore } from "./index.ts";
 
 const note = record("note", { describe: "a note", fields: { title: line() } });
 
@@ -276,6 +276,32 @@ test("staleItems returns nothing when no item is stale", async () => {
   ];
   for (const [name, plugins] of cases) expect([name, await staleItems("demo", plugins, options)]).toEqual([name, []]);
   expect(await exists(join(root, "demo", "run", "missing"))).toBe(false);
+});
+
+test("staleItems reports the entries of a plugin with only stale()", async () => {
+  const stores: PluginStore[] = [];
+  const onlyStale = notesPlugin("run/notes", {
+    name: "only",
+    stale: async (store) => (stores.push(store), [{ id: "map/x", reason: "no description" }]),
+  });
+
+  const result = await staleItems("demo", [onlyStale], options);
+
+  expect(result).toEqual([{ plugin: "only", id: "map/x", reason: "no description" }]);
+  expect(stores).toEqual([{ memoryStore: "demo", root }]);
+});
+
+test("staleItems lists isStale items before the stale() entries of the same plugin", async () => {
+  const both = notesPlugin("run/notes", { name: "both", isStale: () => true, stale: () => [{ id: "f1", reason: "moved" }] });
+  const [added] = await addNotes(both, "notes", 1);
+
+  const result = await staleItems("demo", [both], options);
+
+  const log = new Log(note, join(root, "demo", "run", "notes.jsonl"), {});
+  expect(result).toEqual([
+    { plugin: "both", log: "notes", item: (await log.get(added!.id))! },
+    { plugin: "both", id: "f1", reason: "moved" },
+  ]);
 });
 
 test("staleItems rejects missing stores, invalid declarations, undeclared paths and throwing checks", async () => {

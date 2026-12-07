@@ -101,8 +101,8 @@ Another Bun repository depends on it in its `package.json`, by git or by local p
 **Plugin**
 - `pluginLogs`: a plugin's logs in a memory_store, ready to append to
 - `renderMemoryStore`: render the plugins' files into a directory
-- `staleItems`: the items the plugins' `isStale` flags
-- Types: `Plugin`, `PluginLog`, `PluginLogState`, `PluginStore`, `RenderedFiles`, `StaleItem`
+- `staleItems`: the items the plugins' `isStale` flags, then the entries of their `stale`
+- Types: `Plugin`, `PluginLog`, `PluginLogState`, `PluginStore`, `RenderedFiles`, `StaleItem`, `StaleEntry`, `PluginStaleEntry`
 
 ```ts
 import { applyMemoryOps, readMemories } from "memory-store";
@@ -119,6 +119,7 @@ A plugin is a plain object, no base class, no registration:
 - `logs`: by key, each `{ record, path, schemas }`; the log is `<root>/<memory_store>/<path>.jsonl`, `path` follows the rules of a memory path (top level or a declared directory)
 - `render(logs, store)`: per log key `{ items, staleIds }` → `{ "<relative path>.md": text }`; may read memories through the read API with `store.memoryStore` and `{ root: store.root }`; sync or async
 - `isStale(item, logName)`: optional; whether an item no longer holds
+- `stale(store)`: optional; extra stale things that are no log items, `[{ id, reason, item? }]`; sync or async, gets the same `store` as `render`. `stale` and `memory-store stale` print them as `{ plugin, id, reason, item? }` after the plugin's stale items
 
 ```ts
 // notes-plugin.ts
