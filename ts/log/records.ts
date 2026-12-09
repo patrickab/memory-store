@@ -2,7 +2,8 @@
  * Records: the owner's log primitive. A Log is an append-only `.jsonl` file of actions on items of one record; the
  * state is replayed from it and every view and tool is rendered from that state through a Schema. A Role holds the logs
  * one actor sees and generates its one tool over all of them (`tool(name)`, e.g. the supervisor's and the planner's
- * `brainstorm`).
+ * `brainstorm`). A Log given a `Fold` keeps the folded state of its actions in `<base>.fold`, written under the append's
+ * lock; it is only a cache of the log, and `folded()` rebuilds it whenever it is missing, stale or of another version.
  * Consumes `ts/lock.ts` (`withLock`) and `ts/util.ts` (`jsonLines`, `ifMissing`, `writeAtomic`, `MemoryStoreError`).
  */
 import { appendFile, readFile } from "node:fs";
@@ -112,6 +113,16 @@ function checkKnown(fields: Fields, data: Record<string, unknown>): void {
 
 export type Op = "add" | "edit" | "remove" | "purge" | "event";
 export type Action = { seq: number; at: string; by: string; op: Op; id?: string; based_on_seq?: number; data?: Record<string, unknown>; reason?: string };
+
+/** A consumer's reduction of a log's actions into one state, kept in `<base>.fold` beside the log. */
+export type Fold<S> = {
+  /** Changes whenever `step` or the shape of S changes; a kept state of another version is never returned. */
+  version: string;
+  initial: S;
+  /** Pure: the state after one action. Called for every action kind (add, edit, remove, purge, event) in seq order. */
+  step(state: S, action: Action): S;
+};
+export type Folded<S> = { seq: number; state: S };
 export type SchemaOp = "add" | "edit" | "remove" | "purge" | "list";
 
 export type Schema = {
@@ -203,13 +214,15 @@ const LOCAL_QUEUES = new Map<string, Promise<unknown>>();
 
 const idNumber = (id: string | undefined): number => Number(id?.slice(id.lastIndexOf("-") + 1) ?? 0) || 0;
 
-export class Log<F extends Fields = Fields> {
+export class Log<F extends Fields = Fields, S = unknown> {
   readonly record: RecordType<F>;
   readonly file: string;
   private readonly schemas: Record<string, Schema>;
   private readonly lockPath: string;
+  private readonly fold: Fold<S> | undefined;
+  private readonly foldPath: string;
 
-  constructor(owner: RecordType<F>, file: string, schemas: Record<string, ReturnType<typeof schema>>) {
+  constructor(owner: RecordType<F>, file: string, schemas: Record<string, ReturnType<typeof schema>>, options: { fold?: Fold<S> } = {}) {
     if (!file.endsWith(".jsonl")) throw new MemoryStoreError("invalid", `log file ${file} must end in .jsonl`);
     for (const [schemaName, bound] of Object.entries(schemas)) {
       const isOwnField = (shown: Field): boolean => owner.fields[shown.name] === shown;
@@ -223,6 +236,8 @@ export class Log<F extends Fields = Fields> {
     this.file = file;
     this.schemas = schemas;
     this.lockPath = `${base}.lock`;
+    this.fold = options.fold;
+    this.foldPath = `${base}.fold`;
   }
 
   async add(data: Partial<Values<F>>, by: string, reason?: string): Promise<Item<F>> {
@@ -255,13 +270,17 @@ export class Log<F extends Fields = Fields> {
 
   /** Deletes the item entirely: the file is rewritten without its lines, one id-only purge line keeps seq and ids unique. */
   async purge(id: string, by: string, reason?: string): Promise<void> {
+    const fold = this.fold;
     await this.locked(async () => {
       const actions = await this.readActions();
       if (!actions.some((action) => action.id === id && action.op === "add")) throw new MemoryStoreError("not_found", `no item ${id} in ${this.file}`);
       const kept = actions.filter((action) => action.id !== id);
       const purgeLine: Action = { seq: lastSeq(actions) + 1, at: new Date().toISOString(), by, op: "purge", id, reason };
       const remaining = [...kept, purgeLine];
+      // Folded before the rewrite, so a throwing step leaves the log as it was.
+      const foldedAfterPurge = fold ? { seq: purgeLine.seq, state: foldActions(fold, remaining) } : undefined;
       await writeAtomic(this.file, remaining.map((action) => `${JSON.stringify(action)}\n`).join(""));
+      if (fold && foldedAfterPurge) await this.writeKeptFold(fold, foldedAfterPurge);
     });
   }
 
@@ -272,6 +291,24 @@ export class Log<F extends Fields = Fields> {
 
   async state(): Promise<Item<F>[]> {
     return replay(await this.readActions()) as Item<F>[];
+  }
+
+  /** The fold over every action of the log; a current kept state is returned without lock or replay. */
+  async folded(): Promise<Folded<S>> {
+    const fold = this.fold;
+    if (!fold) throw new MemoryStoreError("invalid", `log ${this.file} has no fold`);
+    const [kept, fileText] = await Promise.all([this.readKeptFold(fold), ifMissing(readText(this.file, "utf8"), "")]);
+    if (kept?.seq === lastLineSeq(fileText)) return kept;
+    return this.locked(async () => {
+      const actions = await this.readActions();
+      const seq = lastSeq(actions);
+      if (actions.length === 0) return { seq, state: fold.initial };
+      const keptByNow = await this.readKeptFold(fold);
+      if (keptByNow?.seq === seq) return keptByNow;
+      const rebuilt = { seq, state: foldActions(fold, actions) };
+      await this.writeKeptFold(fold, rebuilt);
+      return rebuilt;
+    });
   }
 
   async get(id: string): Promise<Item<F> | undefined> {
@@ -372,14 +409,51 @@ export class Log<F extends Fields = Fields> {
     const nextId = Math.max(0, ...actions.map((action) => idNumber(action.id))) + 1;
     const built = build(lastSeq(actions) + 1, nextId);
     const action: Action = { seq: built.seq, at: new Date().toISOString(), by: built.by, op: built.op, id: built.id, based_on_seq: built.based_on_seq, data: built.data, reason: built.reason };
+    const fold = this.fold;
+    const foldedAfterAppend = fold ? await this.foldAfter(fold, actions, action) : undefined;
     const fileText = await ifMissing(readText(this.file, "utf8"), "");
     const isTorn = fileText.length > 0 && !fileText.endsWith("\n");
     await appendText(this.file, `${isTorn ? "\n" : ""}${JSON.stringify(action)}\n`);
+    if (fold && foldedAfterAppend) await this.writeKeptFold(fold, foldedAfterAppend);
     return action;
+  }
+
+  /** The fold once `action` follows `actions`, stepped from the kept state when it is current for `actions`. */
+  private async foldAfter(fold: Fold<S>, actions: Action[], action: Action): Promise<Folded<S>> {
+    const kept = await this.readKeptFold(fold);
+    const base = kept?.seq === lastSeq(actions) ? kept.state : foldActions(fold, actions);
+    return { seq: action.seq, state: fold.step(base, action) };
+  }
+
+  /** The kept fold of `fold`'s version; undefined when the file is missing, malformed or of another version. */
+  private async readKeptFold(fold: Fold<S>): Promise<Folded<S> | undefined> {
+    const [kept] = jsonLines<Partial<KeptFold<S>>>(await ifMissing(readText(this.foldPath, "utf8"), ""));
+    const isOfThisFold = kept?.version === fold.version && typeof kept.seq === "number" && "state" in kept;
+    return isOfThisFold ? { seq: kept.seq as number, state: kept.state as S } : undefined;
+  }
+
+  private async writeKeptFold(fold: Fold<S>, folded: Folded<S>): Promise<void> {
+    const kept: KeptFold<S> = { version: fold.version, ...folded };
+    await writeAtomic(this.foldPath, JSON.stringify(kept));
   }
 }
 
+/** The content of `<base>.fold`. */
+type KeptFold<S> = { version: string } & Folded<S>;
+
+const foldActions = <S>(fold: Fold<S>, actions: Action[]): S => actions.reduce((state, action) => fold.step(state, action), fold.initial);
+
 const lastSeq = (actions: Action[]): number => actions.at(-1)?.seq ?? 0;
+
+/** The seq of the last line `jsonLines` would parse, searched from the end without parsing the lines before it. */
+function lastLineSeq(fileText: string): number {
+  const fileLines = fileText.split("\n");
+  for (let index = fileLines.length - 1; index >= 0; index--) {
+    const [action] = jsonLines<Action>(fileLines[index] as string);
+    if (action) return action.seq;
+  }
+  return 0;
+}
 
 /** The live items after applying `actions` in order. */
 function replay(actions: Action[]): Item[] {

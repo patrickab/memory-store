@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Log, Role, StaleEdit, choice, line, lines as linesField, number, priority, record, schema, text, type Action } from "./index.ts";
+import { createMemoryStore, listMemories } from "../store/index.ts";
+import type { MemoryStoreError } from "../util.ts";
+import { Log, Role, StaleEdit, choice, line, lines as linesField, number, priority, record, schema, text, type Action, type Fold } from "./index.ts";
 
 const idea = record("idea", {
   describe: "An idea to build.",
@@ -206,3 +208,109 @@ test("every write op stores its reason on its line; a non-string reason writes n
   expect(refused.isError).toBe(true);
   expect(await log.since(0)).toEqual(before);
 });
+
+type IdeaSummary = { counts: Partial<Record<Action["op"], number>>; titles: Record<string, string> };
+const summaryStep = (summary: IdeaSummary, action: Action): IdeaSummary => {
+  const counts = { ...summary.counts, [action.op]: (summary.counts[action.op] ?? 0) + 1 };
+  const titles = { ...summary.titles };
+  const id = action.id as string;
+  const title = action.data?.title as string | undefined;
+  if ((action.op === "add" || action.op === "edit") && title !== undefined) titles[id] = title;
+  if (action.op === "remove" || action.op === "purge") delete titles[id];
+  return { counts, titles };
+};
+const summaryFold: Fold<IdeaSummary> = { version: "summary-1", initial: { counts: {}, titles: {} }, step: summaryStep };
+const throwingFold: Fold<IdeaSummary> = { ...summaryFold, step: () => { throw new Error("step failed"); } };
+const schemas = () => ({ user: schema({ fields: [idea.fields.title, idea.fields.owner, idea.fields.body, idea.fields.size], ops: ["add", "edit", "remove", "purge", "list"] }) });
+const newFoldedLog = (fold: Fold<IdeaSummary> = summaryFold, path = file): Log<typeof idea.fields, IdeaSummary> => new Log(idea, path, schemas(), { fold });
+const foldPath = (): string => join(dir, "ideas.fold");
+/** The fold of every line of the log file, at the log's last seq. */
+const fullFold = async (): Promise<{ seq: number; state: IdeaSummary }> => {
+  const written = await lines();
+  return { seq: written.at(-1)?.seq ?? 0, state: written.reduce(summaryStep, summaryFold.initial) };
+};
+
+test("folded() equals the fold over every line after each write op and holds no trace of a purged item", async () => {
+  const log = newFoldedLog();
+  expect(await log.folded()).toEqual({ seq: 0, state: summaryFold.initial });
+  const kept = await log.add({ title: "kept", size: 1 }, "user");
+  const purged = await log.add({ title: "secret", size: 1 }, "user");
+  await log.edit(kept.id, { title: "renamed" }, "user", kept.seq);
+  await log.event({ note: "x" }, "user");
+  const removed = await log.add({ title: "gone", size: 1 }, "user");
+  await log.remove(removed.id, "user");
+  expect(await log.folded()).toEqual(await fullFold());
+  await log.purge(purged.id, "user");
+  const afterPurge = await log.folded();
+  expect(afterPurge).toEqual(await fullFold());
+  expect(afterPurge.state.titles).toEqual({ [kept.id]: "renamed" });
+  expect(JSON.stringify(afterPurge)).not.toContain("secret");
+  expect(await readFile(foldPath(), "utf8")).not.toContain("secret");
+});
+
+test("a current kept state is returned without replay; a deleted, corrupt, foreign or behind one is rebuilt", async () => {
+  const log = newFoldedLog();
+  await log.add({ title: "a", size: 1 }, "user");
+  await log.add({ title: "b", size: 1 }, "user");
+  const full = await fullFold();
+  expect(await newFoldedLog(throwingFold).folded()).toEqual(full);
+
+  const breakKeptState = [
+    () => rm(foldPath()),
+    () => writeFile(foldPath(), "{not json"),
+    () => writeFile(foldPath(), JSON.stringify({ version: "summary-0", seq: full.seq, state: { counts: {}, titles: {} } })),
+  ];
+  for (const breakIt of breakKeptState) {
+    await breakIt();
+    expect(await newFoldedLog().folded()).toEqual(full);
+    expect(await newFoldedLog(throwingFold).folded()).toEqual(full);
+  }
+
+  await newLog().add({ title: "unfolded", size: 1 }, "user");
+  const behind = await fullFold();
+  expect(behind.seq).toBe(full.seq + 1);
+  expect(await log.folded()).toEqual(behind);
+  await newLog().add({ title: "unfolded-2", size: 1 }, "user");
+  await log.add({ title: "c", size: 1 }, "user");
+  expect(await newFoldedLog(throwingFold).folded()).toEqual(await fullFold());
+});
+
+test("a throwing step fails every write op and leaves the log unchanged; a Log without fold has no folded() and no .fold", async () => {
+  const plain = newLog();
+  const item = await plain.add({ title: "a", size: 1 }, "user");
+  expect(await Bun.file(foldPath()).exists()).toBe(false);
+  expect(await plain.folded().catch((error: MemoryStoreError) => error.code)).toBe("invalid");
+  await plain.state();
+  expect(await Bun.file(foldPath()).exists()).toBe(false);
+
+  const failing = newFoldedLog(throwingFold);
+  const before = await readFile(file, "utf8");
+  const writes = [
+    () => failing.add({ title: "b", size: 1 }, "user"),
+    () => failing.edit(item.id, { title: "c" }, "user", item.seq),
+    () => failing.remove(item.id, "user"),
+    () => failing.event({ note: "x" }, "user"),
+    () => failing.purge(item.id, "user"),
+  ];
+  for (const write of writes) {
+    await expect(write()).rejects.toThrow("step failed");
+    expect(await readFile(file, "utf8")).toBe(before);
+  }
+});
+
+test("concurrent adds with a fold end at the full fold; a folded log in a memory_store directory lists nothing", async () => {
+  const log = newFoldedLog();
+  await Promise.all(Array.from({ length: 30 }, (_, index) => log.add({ title: `t${index}`, size: 1 }, "user")));
+  const full = await fullFold();
+  expect(full.seq).toBe(30);
+  expect(await newFoldedLog(throwingFold).folded()).toEqual(full);
+
+  const root = join(dir, "root");
+  await createMemoryStore("proj", ["run"], { root });
+  const storeLog = newFoldedLog(summaryFold, join(root, "proj", "run", "plan.jsonl"));
+  await storeLog.add({ title: "a", size: 1 }, "user");
+  expect((await storeLog.folded()).seq).toBe(1);
+  expect(await Bun.file(join(root, "proj", "run", "plan.fold")).exists()).toBe(true);
+  const listing = await listMemories("proj", "run", { root });
+  expect([listing.memories, listing.documents]).toEqual([[], []]);
+}, 30_000);
