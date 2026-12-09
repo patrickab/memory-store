@@ -24,6 +24,7 @@ File-based memory for agents. Facts live in JSON files, documents in markdown, l
   ```
 - `~/.bun/bin` must be on `PATH`
 - Existing stores under the root keep working unchanged: the files on disk are the same
+- Dependents pin this repo from GitHub by commit: the factory's `after_land` hook pushes each landed `master` to `origin`
 
 ## CLI
 

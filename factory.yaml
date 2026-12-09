@@ -4,6 +4,12 @@ hooks:
     - [bun, install, --frozen-lockfile]
   after_merge:
     - [bun, install, --frozen-lockfile]
+  after_land:
+    - - bash
+      - -c
+      - >-
+        SSH_AUTH_SOCK=/run/user/1000/ssh-agent.socket
+        git -C "$FACTORY_REPO" push origin "$FACTORY_BRANCH"
 gates:
   - [bun, run, types]
 task_gates: []
