@@ -867,3 +867,51 @@ The goal's requirements name only the tracked `.docs` files and the loud failure
 Wave tidy/specification-19
 
 From: plan-14
+
+## The landing note (plan card) and startApprovedPlan move into feature-plans.ts landPlan, noted on the plan's wave that ended last (decision-123)
+
+landPlan is the one path the runner, a hand plans.finish and the post-proof landing share; keeping them in wave-plan.ts left hand landings without summary and approval pass
+
+Wave tidy/specification-16
+
+From: plan-14
+
+## A proof's end lands a waiting plan by poking a final wave of the plan whose central branch it proved, so landFinishedPlan runs again; gates-prove gets no landing code (decision-124)
+
+Reuses the runner's guards (once per end, minors wave, failure note) and needs about five lines; gates-prove is a core module and may not import wave-plan
+
+Wave tidy/specification-16
+
+From: plan-14
+
+## plans.finish answers {store, branch, target, proof} while the tip's proof runs instead of refusing, and the runner writes no note for it (decision-125)
+
+Waiting is not a failure; a plan_failed note woke the supervisor for nothing. A failing proof reaches the supervisor through its own proof notice
+
+Wave tidy/specification-16
+
+From: plan-14
+
+## The tracked DECISIONS.md is deleted together with .docs/map and .docs/module-map.md (decision-126)
+
+It is a render of the brainstorm into git that is no longer refreshed; a stale copy beside the brainstorm breaks one home per piece of data
+
+Wave tidy/specification-16
+
+From: plan-14
+
+## Plan summary reads lead decisions from the wave contract's decisions facts; their text format gets one home in src/contracts.ts (writer for orchestration_done, reader for the summary) (decision-127)
+
+The contract fact already holds them; reading it avoids a second copy, and one home keeps writer and reader in step
+
+Wave tidy/specification-16
+
+From: plan-14
+
+## The MEMORY_STORE_ROOT guard sits at the top level of src/core-test-kit.ts only (decision-128)
+
+wave-test-kit and scenario-kit import it, so 64 of 86 test files are covered by one check; the preload sets the variable, so the guard fires only when the preload was not loaded
+
+Wave tidy/specification-16
+
+From: plan-14
