@@ -8,7 +8,7 @@ import { withLock } from "../lock.ts";
 import { type ErrorCode, MemoryStoreError, writeAtomic } from "../util.ts";
 import { dumpJson, dumpMemory, loadMemory, type MemoryFact, type MemoryFile, newId, timestamp, withoutRetired } from "./memory.ts";
 import {
-  checkWritable,
+  checkDeclared,
   insideRoot,
   isDocument,
   LOCKS_DIR,
@@ -181,7 +181,7 @@ async function opTarget(root: string, store: string, op: unknown): Promise<strin
   if (name === "describe" && !description) {
     throw new MemoryStoreError("invalid_op", "describe needs a non-empty description");
   }
-  await checkWritable(store, segments);
+  await checkDeclared(store, segments);
   return insideRoot(root, targetFile(store, segments));
 }
 

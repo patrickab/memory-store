@@ -1,4 +1,4 @@
-/** Path validation and resolution: segments, root, memory_stores, writable targets. */
+/** Path validation and resolution: segments, root, memory_stores, declared targets of reads and writes. */
 import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -147,8 +147,8 @@ export function targetFile(store: string, segments: readonly string[]): string {
   return join(store, ...segments.slice(0, -1), `${last}.json`);
 }
 
-/** Writes go to the memory_store top level or inside a declared directory, never into a nested memory_store. */
-export async function checkWritable(store: string, segments: readonly string[]): Promise<void> {
+/** Reads and writes reach the memory_store top level or a declared directory, never through a nested memory_store. */
+export async function checkDeclared(store: string, segments: readonly string[]): Promise<void> {
   if (segments.length === 1) return;
   const first = segments[0]!;
   if (!(await readDirectories(store)).includes(first)) {

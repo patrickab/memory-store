@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStoreError } from "../util.ts";
 import {
-  MARKER, checkWritable, defaultRoot, insideRoot, isDirectory, isDocument, isFile, isMemoryStore,
+  MARKER, checkDeclared, defaultRoot, insideRoot, isDirectory, isDocument, isFile, isMemoryStore,
   readDirectories, resolveRoot, splitPath, storeDir, targetFile,
 } from "./paths.ts";
 
@@ -150,15 +150,15 @@ test("readDirectories reads the marker strictly", async () => {
   expect(await readDirectories(store)).toEqual(["map", "run"]);
 });
 
-test("checkWritable allows top level and declared directories only", async () => {
+test("checkDeclared allows top level and declared directories only", async () => {
   const store = join(root, "p");
   await makeStore(store, ["map"]);
   await makeStore(join(store, "map", "nested"));
-  await checkWritable(store, ["top"]);
-  await checkWritable(store, ["map", "auth"]);
-  await checkWritable(store, ["map", "sub", "auth"]);
+  await checkDeclared(store, ["top"]);
+  await checkDeclared(store, ["map", "auth"]);
+  await checkDeclared(store, ["map", "sub", "auth"]);
   for (const segments of [["mpa", "auth"], ["map", "nested", "x"]]) {
-    expect(await errorCode(() => checkWritable(store, segments))).toBe("undeclared_directory");
+    expect(await errorCode(() => checkDeclared(store, segments))).toBe("undeclared_directory");
   }
 });
 

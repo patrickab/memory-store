@@ -10,6 +10,7 @@ import {
   listMemories,
   type MemoryListing,
   type MemoryOpResult,
+  readDocument,
   readMemories,
   readMemory,
   renderList,
@@ -239,6 +240,51 @@ test("symlinks out of the root are invalid_path", async () => {
 test("ts/store/index.ts exports exactly the store API values", () => {
   expect(Object.keys(store).sort()).toEqual([
     "applyMemoryOps", "createMemoryStore", "defaultRoot", "listMemories",
-    "readMemories", "readMemory", "renderList",
+    "readDocument", "readMemories", "readMemory", "renderList",
   ]);
+});
+
+test("readDocument returns a document's text exactly as stored", async () => {
+  await createMemoryStore("p", ["map"], options);
+  await mkdir(join(root, "p", "map"), { recursive: true });
+  const text = "# Title\n\nbody\n\n\n";
+  await writeFile(join(root, "p", "top.md"), text);
+  await writeFile(join(root, "p", "map", "doc.md"), text);
+  expect(await readDocument("p", "top.md", options)).toBe(text);
+  expect(await readDocument("p", "map/doc.md", options)).toBe(text);
+});
+
+test("readDocument fails by code", async () => {
+  await createMemoryStore("p", ["map"], options);
+  await mkdir(join(root, "p", "folder.md"));
+  await mkdir(join(root, "p", "other"));
+  await writeFile(join(root, "p", "bad.md"), new Uint8Array([0xff, 0xfe]));
+  await writeFile(join(root, "p", "other", "doc.md"), "text");
+  const cases: [() => Promise<unknown>, string][] = [
+    [() => readDocument("p", "missing.md", options), "not_found"],
+    [() => readDocument("p", "folder.md", options), "not_found"],
+    [() => readDocument("p", "bad.md", options), "corrupt"],
+    [() => readDocument("p", "map/auth", options), "invalid_path"],
+    [() => readDocument("p", "../x.md", options), "invalid_path"],
+    [() => readDocument("p", "other/doc.md", options), "undeclared_directory"],
+    [() => readDocument("absent", "doc.md", options), "memory_store_missing"],
+  ];
+  for (const [call, code] of cases) expect(await errorCode(call())).toBe(code);
+});
+
+test("readMemory refuses undeclared directories; readMemories renders them as before", async () => {
+  await createMemoryStore("p", ["map"], options);
+  await createMemoryStore("p/map/nested", [], options);
+  await add("p", "top", "fact", "Top");
+  await mkdir(join(root, "p", "other"));
+  await writeFile(join(root, "p", "other", "auth.json"), JSON.stringify({ description: "Auth", facts: [] }));
+  const cases: [() => Promise<unknown>, string][] = [
+    [() => readMemory("p", "other/auth", options), "undeclared_directory"],
+    [() => readMemory("p", "other/missing", options), "undeclared_directory"],
+    [() => readMemory("p", "map/nested/x", options), "undeclared_directory"],
+  ];
+  for (const [call, code] of cases) expect(await errorCode(call())).toBe(code);
+  expect((await readMemory("p", "top", options)).facts.map((fact) => fact.text)).toEqual(["fact"]);
+  expect(await readMemories("p", ["other/auth"], options)).toBe("## other/auth — Auth\n(no facts)\n");
+  expect(await readMemories("p", ["other/missing"], options)).toStartWith("## other/missing — not_found:");
 });

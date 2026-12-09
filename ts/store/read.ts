@@ -4,6 +4,7 @@ import { join, relative } from "node:path";
 import { MemoryStoreError } from "../util.ts";
 import { activeFacts, loadMemory, readStrictUtf8, timestamp, type MemoryFact, type MemoryFile } from "./memory.ts";
 import {
+  checkDeclared,
   insideRoot,
   isDirectory,
   isDocument,
@@ -153,11 +154,13 @@ async function readExistingMemory(root: string, store: string, path: unknown): P
 
 export async function readMemory(memoryStore: string, path: string, options: StoreOptions = {}): Promise<Memory> {
   const root = resolveRoot(options.root);
-  const memory = await readExistingMemory(root, await storeDir(root, memoryStore), path);
+  const store = await storeDir(root, memoryStore);
+  await checkDeclared(store, splitPath(path));
+  const memory = await readExistingMemory(root, store, path);
   return { description: memory.description ?? "", facts: activeFacts(memory) };
 }
 
-async function readDocument(root: string, store: string, path: string): Promise<string> {
+async function readExistingDocument(root: string, store: string, path: string): Promise<string> {
   const file = await insideRoot(root, targetFile(store, splitPath(path)));
   try {
     return await readStrictUtf8(file);
@@ -165,6 +168,15 @@ async function readDocument(root: string, store: string, path: string): Promise<
     if (isMissingFileError(error)) throw new MemoryStoreError("not_found", `no document ${path}`);
     throw error;
   }
+}
+
+export async function readDocument(memoryStore: string, path: string, options: StoreOptions = {}): Promise<string> {
+  const root = resolveRoot(options.root);
+  const store = await storeDir(root, memoryStore);
+  const segments = splitPath(path);
+  if (!isDocument(path)) throw new MemoryStoreError("invalid_path", `${path} is a memory, not a document`);
+  await checkDeclared(store, segments);
+  return readExistingDocument(root, store, path);
 }
 
 function renderMemory(path: string, memory: MemoryFile, withIds: boolean): string {
@@ -177,7 +189,7 @@ function renderMemory(path: string, memory: MemoryFile, withIds: boolean): strin
 async function readSection(root: string, store: string, path: string, withIds: boolean): Promise<string> {
   try {
     if (typeof path === "string" && isDocument(path)) {
-      const text = await readDocument(root, store, path);
+      const text = await readExistingDocument(root, store, path);
       return `## ${path}\n${text}`.replace(/\n+$/, "");
     }
     return renderMemory(path, await readExistingMemory(root, store, path), withIds);
