@@ -1479,3 +1479,19 @@ It is map-only work through map tools and changes no repository file
 Wave lean-2/specification-23
 
 From: plan-15
+
+## pendingWaveTask uses the default listing (recent), not scope open (decision-201)
+
+a pending task of a recently ended wave must be refused with its name (core-plan.test.ts); a wave ended before the window answers not_found, which is acceptable
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## wave-squash.test.ts forgetLanding rebuilds fold.json from the cut log via rebuildWaveState; the runner is unchanged (decision-202)
+
+a runner that died after the target moved never wrote the merge event to the log nor to the fold; cutting only the log no longer simulates that crash once state is read from fold.json
+
+Wave lean-2/specification-21
+
+From: plan-15
