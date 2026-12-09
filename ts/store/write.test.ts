@@ -52,8 +52,8 @@ async function addId(store: string, path: string, text: string, description?: st
 describe("createMemoryStore", () => {
   test("is idempotent, creates parents and adds directories", async () => {
     expect(await createMemoryStore("proj/run1", ["map", "handoffs"], { root }))
-      .toEqual({ memoryStore: "proj/run1", directories: ["handoffs", "map"] });
-    const all = { memoryStore: "proj/run1", directories: ["handoffs", "map", "run"] };
+      .toEqual({ memoryStore: "proj/run1", directories: ["handoffs", "map"], brainstorm: false });
+    const all = { memoryStore: "proj/run1", directories: ["handoffs", "map", "run"], brainstorm: false };
     expect(await createMemoryStore("proj/run1", ["run"], { root })).toEqual(all);
     expect(await createMemoryStore("proj/run1", [], { root })).toEqual(all);
     const marker = join(root, "proj/run1/.memory_store");
@@ -61,6 +61,24 @@ describe("createMemoryStore", () => {
     expect(await readFile(marker, "utf8")).toBe(JSON.stringify(expected, null, 2) + "\n");
     for (const folder of expected.directories) expect((await stat(join(root, "proj/run1", folder))).isDirectory()).toBe(true);
     expect(await exists(join(root, "proj/.memory_store"))).toBe(false);
+  });
+
+  test("brainstorm marks a new and an existing store, sticky across later creates", async () => {
+    const markerOf = (store: string) => readJson(join(root, store, ".memory_store"));
+    expect(await createMemoryStore("fresh", ["map"], { root, brainstorm: true }))
+      .toEqual({ memoryStore: "fresh", directories: ["map"], brainstorm: true });
+    expect(await createMemoryStore("plain", ["map"], { root }))
+      .toEqual({ memoryStore: "plain", directories: ["map"], brainstorm: false });
+    expect(await markerOf("plain")).toEqual({ directories: ["map"] });
+    expect((await createMemoryStore("plain", [], { root, brainstorm: true })).brainstorm).toBe(true);
+
+    for (const store of ["fresh", "plain"]) {
+      expect(await createMemoryStore(store, [], { root }))
+        .toEqual({ memoryStore: store, directories: ["map"], brainstorm: true });
+      expect(await createMemoryStore(store, ["run"], { root }))
+        .toEqual({ memoryStore: store, directories: ["map", "run"], brainstorm: true });
+      expect(await markerOf(store)).toEqual({ directories: ["map", "run"], brainstorm: true });
+    }
   });
 
   test("rejects bad paths", async () => {

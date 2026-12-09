@@ -10,6 +10,7 @@ import { dumpJson, dumpMemory, loadMemory, type MemoryFact, type MemoryFile, new
 import {
   checkDeclared,
   insideRoot,
+  isBrainstorm,
   isDocument,
   LOCKS_DIR,
   MARKER,
@@ -28,7 +29,7 @@ const DIRECTORY_MODE = 0o700;
 const FILE_MODE = 0o600;
 const OPS = ["add", "update", "retire", "describe", "write_doc"] as const;
 
-export interface CreatedMemoryStore { memoryStore: string; directories: string[] }
+export interface CreatedMemoryStore { memoryStore: string; directories: string[]; brainstorm: boolean }
 
 export type MemoryOp =
   | { op: "add"; path: string; text: string; description?: string }
@@ -90,11 +91,14 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** Idempotent: creates the memory_store with its parents, declares `directories` in addition to the declared ones. */
+/** Idempotent: creates the memory_store with its parents, declares `directories` in addition to the declared ones.
+ *
+ * - `brainstorm: true` marks the store in its marker; the mark is sticky, a later create without it keeps it
+ */
 export async function createMemoryStore(
   memoryStore: string,
   directories: readonly string[] = [],
-  options: StoreOptions = {},
+  options: StoreOptions & { brainstorm?: true } = {},
 ): Promise<CreatedMemoryStore> {
   const root = resolveRoot(options.root);
   const segments = splitPath(memoryStore);
@@ -105,10 +109,15 @@ export async function createMemoryStore(
   }
   const createdRoot = await mkdir(root, { recursive: true, mode: DIRECTORY_MODE });
   if (createdRoot !== undefined) await chmod(root, DIRECTORY_MODE);
-  return withRootLock(root, () => createLocked(root, segments, directories));
+  return withRootLock(root, () => createLocked(root, segments, directories, options.brainstorm === true));
 }
 
-async function createLocked(root: string, segments: string[], directories: readonly string[]): Promise<CreatedMemoryStore> {
+async function createLocked(
+  root: string,
+  segments: string[],
+  directories: readonly string[],
+  isBrainstormRequested: boolean,
+): Promise<CreatedMemoryStore> {
   const memoryStore = segments.join("/");
   const store = await insideRoot(root, join(root, ...segments));
   try {
@@ -120,12 +129,18 @@ async function createLocked(root: string, segments: string[], directories: reado
     throw error;
   }
   const marker = join(store, MARKER);
-  const existing = (await exists(marker)) ? await readDirectories(store) : null;
+  const isExisting = await exists(marker);
+  const existing = isExisting ? await readDirectories(store) : null;
+  const wasBrainstorm = isExisting && (await isBrainstorm(store));
   const declared = [...new Set([...(existing ?? []), ...directories])].sort();
+  const brainstorm = wasBrainstorm || isBrainstormRequested;
   for (const directory of declared) await createDeclaredDirectory(store, directory);
-  const isChanged = existing === null || existing.join("\n") !== declared.join("\n");
-  if (isChanged) await writeAtomic(marker, dumpJson({ directories: declared }), FILE_MODE);
-  return { memoryStore, directories: declared };
+  const isChanged = existing === null || existing.join("\n") !== declared.join("\n") || brainstorm !== wasBrainstorm;
+  if (isChanged) {
+    const markerData = brainstorm ? { directories: declared, brainstorm: true } : { directories: declared };
+    await writeAtomic(marker, dumpJson(markerData), FILE_MODE);
+  }
+  return { memoryStore, directories: declared, brainstorm };
 }
 
 async function createDeclaredDirectory(store: string, directory: string): Promise<void> {

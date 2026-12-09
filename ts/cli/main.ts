@@ -10,7 +10,7 @@ import { MemoryStoreError } from "../util.ts";
 export interface CliOutput { exitCode: number; stdout: string; stderr: string }
 
 const USAGE = `usage:
-  memory-store [--root <dir>] create <memory_store> [<dir>...]
+  memory-store [--root <dir>] create [--brainstorm] <memory_store> [<dir>...]
   memory-store [--root <dir>] ls [<memory_store> [<path>]]
   memory-store [--root <dir>] read [--no-ids] <memory_store> <path>...
   memory-store [--root <dir>] apply <memory_store> [--ops <json>]
@@ -18,18 +18,20 @@ const USAGE = `usage:
 
 File-based memory for agents.
   --root <dir>   root directory (default: MEMORY_STORE_ROOT or ~/.pi/memory_store)
+  --brainstorm   create: mark the memory_store as a brainstorm store (sticky)
   --no-ids       read: omit fact ids
   --ops <json>   apply: the JSON list of ops (default: stdin)
 `;
 
 const OPTIONS = {
   root: { type: "string" },
+  brainstorm: { type: "boolean" },
   "no-ids": { type: "boolean" },
   ops: { type: "string" },
   help: { type: "boolean", short: "h" },
 } as const;
 
-type Values = { root?: string; "no-ids"?: boolean; ops?: string };
+type Values = { root?: string; brainstorm?: boolean; "no-ids"?: boolean; ops?: string };
 
 /** The thrown usage error: exit 2 with the usage text. */
 class UsageError extends Error {}
@@ -80,11 +82,12 @@ async function apply(args: string[], values: Values, readStdin: () => Promise<st
 
 const COMMANDS: Record<string, Command> = {
   create: {
-    minArgs: 1, maxArgs: Infinity, options: [],
-    run: async ([memoryStore, ...directories], { root }) => {
-      const created = await createMemoryStore(memoryStore!, directories, { root });
+    minArgs: 1, maxArgs: Infinity, options: ["brainstorm"],
+    run: async ([memoryStore, ...directories], { root, brainstorm }) => {
+      const created = await createMemoryStore(memoryStore!, directories, brainstorm ? { root, brainstorm } : { root });
       const declared = created.directories.join(", ") || "(none)";
-      return success(`memory_store ${created.memoryStore} · directories: ${declared}\n`);
+      const mark = created.brainstorm ? " · brainstorm" : "";
+      return success(`memory_store ${created.memoryStore} · directories: ${declared}${mark}\n`);
     },
   },
   ls: {
@@ -111,7 +114,7 @@ function parse(argv: readonly string[]): { command: Command; args: string[]; val
   const command = COMMANDS[name];
   if (!command) throw new UsageError(`unknown command '${name}'`);
   const values: Values = parsed.values;
-  for (const option of ["no-ids", "ops"] as const) {
+  for (const option of ["brainstorm", "no-ids", "ops"] as const) {
     const isForeignOption = values[option] !== undefined && !command.options.includes(option);
     if (isForeignOption) throw new UsageError(`${name} does not take --${option}`);
   }

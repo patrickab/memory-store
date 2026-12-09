@@ -20,6 +20,7 @@ describe("usage", () => {
   const usageCases: string[][] = [
     [], ["frobnicate"], ["tui"], ["create"], ["read", "demo"], ["ls", "a", "b", "c"], ["apply", "demo", "extra"],
     ["--bogus", "ls"], ["ls", "--no-ids"], ["create", "demo", "--ops", "[]"],
+    ["ls", "--brainstorm"], ["read", "--brainstorm", "demo", "x"], ["apply", "demo", "--brainstorm", "--ops", "[]"],
   ];
   test.each(usageCases)("usage error %p", async (...argv) => {
     const output = await cli(...argv);
@@ -75,6 +76,13 @@ describe("options and apply output", () => {
       exitCode: 0, stdout: "memory_store bare · directories: (none)\n", stderr: "",
     });
     expect((await cli("ls", "")).stdout).toBe("memory_stores: bare, demo\n");
+  });
+
+  test("create --brainstorm shows the mark, ls of the root names it", async () => {
+    expect(await cli("create", "--brainstorm", "review", "run")).toEqual({
+      exitCode: 0, stdout: "memory_store review · directories: run · brainstorm\n", stderr: "",
+    });
+    expect((await cli("ls")).stdout).toBe("memory_stores: demo, review\nbrainstorms: review\n");
   });
 });
 

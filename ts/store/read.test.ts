@@ -205,6 +205,32 @@ test("renderList prints logs after documents and (empty) only without logs", () 
   ].join("\n"));
 });
 
+test("listMemories names the marked stores in brainstorms; a corrupt marker stays listed and unmarked", async () => {
+  await createMemoryStore("proj", ["run"], options);
+  await createMemoryStore("proj/b-review", [], { ...options, brainstorm: true });
+  await createMemoryStore("proj/a-plain", [], options);
+  await createMemoryStore("proj/run/z-review", [], { ...options, brainstorm: true });
+  await createMemoryStore("proj/run/inner", [], options);
+  await createMemoryStore("user", [], { ...options, brainstorm: true });
+  await createMemoryStore("broken", [], options);
+  await writeFile(join(root, "broken/.memory_store"), "{ not json");
+
+  const rootListing = await listMemories("", "", options);
+  expect(rootListing.memoryStores).toEqual(["broken", "proj", "user"]);
+  expect(rootListing.brainstorms).toEqual(["user"]);
+  const top = await listMemories("proj", "", options);
+  expect([top.memoryStores, top.brainstorms]).toEqual([["proj/a-plain", "proj/b-review"], ["proj/b-review"]]);
+  const run = await listMemories("proj", "run", options);
+  expect([run.memoryStores, run.brainstorms]).toEqual([["proj/run/inner", "proj/run/z-review"], ["proj/run/z-review"]]);
+});
+
+test("renderList prints brainstorms after memory_stores, which stays unchanged", () => {
+  const listing: MemoryListing = {
+    memoryStores: ["p/a", "p/b"], directories: ["map"], memories: [], documents: [], brainstorms: ["p/b"], logs: [],
+  };
+  expect(renderList(listing)).toBe("memory_stores: p/a, p/b\nbrainstorms: p/b\ndirectories: map\n");
+});
+
 test("listMemories order and kinds", async () => {
   await createMemoryStore("a/x", [], options);
   await createMemoryStore("a-b", [], options);

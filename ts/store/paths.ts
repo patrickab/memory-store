@@ -112,7 +112,8 @@ export async function storeDir(root: string, memoryStore: string): Promise<strin
   return folder;
 }
 
-export async function readDirectories(store: string): Promise<string[]> {
+/** The marker's JSON object; memory_store_missing without a marker, corrupt when it is no JSON object. */
+async function readMarker(store: string): Promise<Record<string, unknown>> {
   const marker = join(store, MARKER);
   let text: string;
   try {
@@ -130,10 +131,25 @@ export async function readDirectories(store: string): Promise<string[]> {
     throw new MemoryStoreError("corrupt", `${marker}: invalid JSON: ${(error as Error).message}`);
   }
   const isObject = typeof data === "object" && data !== null && !Array.isArray(data);
-  const directories = isObject ? (data as Record<string, unknown>).directories : undefined;
+  if (!isObject) throw new MemoryStoreError("corrupt", `${marker}: must be a JSON object`);
+  return data as Record<string, unknown>;
+}
+
+export async function readDirectories(store: string): Promise<string[]> {
+  const directories = (await readMarker(store)).directories;
   const isStringList = Array.isArray(directories) && directories.every((directory) => typeof directory === "string");
-  if (!isStringList) throw new MemoryStoreError("corrupt", `${marker}: 'directories' must be a list of strings`);
+  if (!isStringList) throw new MemoryStoreError("corrupt", `${join(store, MARKER)}: 'directories' must be a list of strings`);
   return directories;
+}
+
+/** Whether the marker holds `"brainstorm": true`; a corrupt marker reads as unmarked so a listing still succeeds. */
+export async function isBrainstorm(store: string): Promise<boolean> {
+  try {
+    return (await readMarker(store)).brainstorm === true;
+  } catch (error) {
+    if (error instanceof MemoryStoreError && error.code === "corrupt") return false;
+    throw error;
+  }
 }
 
 export function isDocument(path: string): boolean {

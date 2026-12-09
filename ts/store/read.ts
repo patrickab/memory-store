@@ -6,6 +6,7 @@ import { activeFacts, loadMemory, readStrictUtf8, timestamp, type MemoryFact, ty
 import {
   checkDeclared,
   insideRoot,
+  isBrainstorm,
   isDirectory,
   isDocument,
   isFile,
@@ -85,6 +86,15 @@ async function fileEntry(store: string, file: string): Promise<DocumentEntry | L
   return { path: posixRelative(store, file), bytes: stats.size, modified: timestamp(stats.mtime) };
 }
 
+/** Those of `memoryStores` (root-relative) whose marker holds the brainstorm mark, in their order. */
+async function brainstormsOf(root: string, memoryStores: readonly string[]): Promise<string[]> {
+  const brainstorms: string[] = [];
+  for (const memoryStore of memoryStores) {
+    if (await isBrainstorm(join(root, memoryStore))) brainstorms.push(memoryStore);
+  }
+  return brainstorms;
+}
+
 function emptyListing(): MemoryListing {
   return { memoryStores: [], directories: [], memories: [], documents: [], brainstorms: [], logs: [] };
 }
@@ -95,6 +105,7 @@ export async function listMemories(memoryStore = "", path = "", options: StoreOp
   if (!memoryStore) {
     if (path) throw new MemoryStoreError("invalid_path", "path needs a memory_store");
     if (await isDirectory(root)) listing.memoryStores = await findMemoryStores(root, root);
+    listing.brainstorms = await brainstormsOf(root, listing.memoryStores);
     return listing;
   }
   const store = await storeDir(root, memoryStore);
@@ -119,6 +130,7 @@ export async function listMemories(memoryStore = "", path = "", options: StoreOp
       else listing.directories.push(posixRelative(store, child));
     }
   }
+  listing.brainstorms = await brainstormsOf(root, listing.memoryStores);
   for (const child of await sortedChildren(folder)) {
     if (!(await isFile(child)) || baseName(child).startsWith(".")) continue;
     if (child.endsWith(".json")) listing.memories.push(await memoryEntry(store, child));
@@ -131,6 +143,7 @@ export async function listMemories(memoryStore = "", path = "", options: StoreOp
 export function renderList(listing: MemoryListing): string {
   const lines: string[] = [];
   if (listing.memoryStores.length) lines.push("memory_stores: " + listing.memoryStores.join(", "));
+  if (listing.brainstorms.length) lines.push("brainstorms: " + listing.brainstorms.join(", "));
   if (listing.directories.length) lines.push("directories: " + listing.directories.join(", "));
   if (listing.memories.length) {
     lines.push("memories:");
