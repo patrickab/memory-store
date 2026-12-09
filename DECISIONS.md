@@ -915,3 +915,447 @@ wave-test-kit and scenario-kit import it, so 64 of 86 test files are covered by 
 Wave tidy/specification-16
 
 From: plan-14
+
+## First task syncs lib/domain/brainstorm.ts and brainstormView.ts to the deployed core (~/git/agent-factory, `factory --core-path`): from-only links, record nodes with state null read by status, plan architect/factory_plans (decision-129)
+
+The deployed core changed its record and graph shape: answerView throws on decisions without closes_questions and record statuses render empty, so neither the architect field nor records under a plan could be built or shown on the old mirror
+
+Wave lean-ui/specification-10
+
+From: plan-6
+
+## Existing test fixtures and assertions that encode the old item/node shape change with the shape (decision-130)
+
+The core contract changed, not the intended frontend behaviour; keeping old fixtures would test a shape the core no longer sends
+
+Wave lean-ui/specification-10
+
+From: plan-6
+
+## Approve stays the existing brainstorm.call edit {approved: yes}; no new action (decision-131)
+
+The core already starts an approved plan on that edit (startApprovedPlan) and reports a refused start as the call's error, which run() shows; the tab re-reads, so waves appear under the plan card
+
+Wave lean-ui/specification-10
+
+From: plan-6
+
+## Architect circle disabled while approved; approve toggle disabled once factory_plans is non-empty (decision-132)
+
+The architect is read when the plan starts, and withdrawing approval after the start stops nothing; between a refused start and a retry, withdraw/approve stays possible
+
+Wave lean-ui/specification-10
+
+From: plan-6
+
+## A decision is taken on the owner's behalf when its item `by` is neither user nor supervisor; such decisions under a plan fold into the plan's notes (points, decisions, feedback), others stay child cards (decision-133)
+
+The orchestrator writes its decisions with by=orchestrator and from=[plan id] (dozens per plan): as child cards they would bury the waves
+
+Wave lean-ui/specification-10
+
+From: plan-6
+
+## nodeAgents drops the plan's Planner button (decision-134)
+
+Planner and architect come as agent nodes under the plan in the graph; the button showed on every plan since record state is null
+
+Wave lean-ui/specification-10
+
+From: plan-6
+
+## The circle goes into Container's icon row next to KindIndicator, Container unchanged (decision-135)
+
+The title row is a disclosure button (no nested buttons) and its right side holds the wave count
+
+Wave lean-ui/specification-10
+
+From: plan-6
+
+## Logs are for traceability; reads go to rendered state files (decision-136)
+
+Each wave and plan log has its folded state written to a file under the same lock as the append; an index of open waves per repository. Reads (waves.list, waves.get, views) read those files; targeted by id or plan; the whole history only on request. The files can always be rebuilt from the logs.
+
+From: idea-13
+
+## Programs read structured data, humans and agents read rendered markdown (decision-137)
+
+memory-store exports structured reads; the factory reads contracts structured; only not_found means missing, every other error surfaces.
+
+From: idea-13
+
+## Hand steps and silent failures go (decision-138)
+
+Supervisor tool down to what a run needs (~21 actions, repair actions via help/CLI); unknown hook keys refused; contracts.apply creates a missing contract; the fast lane reruns a red suite on its base.
+
+From: idea-13
+
+## A plan has its own log (decision-139)
+
+run/plan.jsonl in the plan store via memory-store's log: declared, landed with commit, landing failed, minors declared. Its fold is rendered for humans and read by programs; summary and plan card read it. A one-time script migrates existing plans.
+
+From: idea-13
+
+## Map cleanup (R11) (decision-140)
+
+Retire tombstone and migration facts, rule on facts without files, delete map_move, tool text says no line numbers, a repo-map CLI for the module map and stale-marked facts.
+
+From: idea-13
+
+## Leads write what and where, not how (decision-141)
+
+Task texts state the outcome and the place; the coder works out the edit. Measured by rounds and rejections in plans.report.
+
+From: idea-13
+
+## The wave changes only the repo-map repository: mapMove removal and the CLI. The factory's map_move tool, the map tool descriptions and the clean-up of the agent-factory-dev map are not built here. (decision-142)
+
+They live in ~/git/agent-factory-dev (src/pi/map-tools.ts) and in the store agent-factory-dev; a task of this wave can change only repo-map files and the wave's map tools reach only repo-map's map. The factory pins repo-map by commit in its bun.lock, so removing mapMove breaks nothing until the factory bumps.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## The stale section of the CLI is `staleFactsText(files)` in ts/map-facts/render.ts: `mapFacts` over the files reduced to their stale facts. It is not built on `staleFacts` and adds no line format of its own. (decision-143)
+
+`staleFacts` returns records, not text; no text renderer for them exists in repo-map. Reusing mapFacts gives id, map path, stale reason with the changed files, body and files line in the form agents already see in map_read, with one filter and no second format to keep in step.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## `staleFactsText` and the CLI are not exported from ts/index.ts. (decision-144)
+
+The library entry is a contract with the factory; the only change to it in this wave is the removal of mapMove. Nothing outside the CLI needs the new function.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## The CLI takes one optional path and no flags; `--stale-only` is not built; `--help` is a usage error like any other flag (usage line, exit 2). (decision-145)
+
+No reader asked for a flag; every flag is a branch and a test. The usage line is what help would print.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## Any failure while reading is exit 1 with `repo-map: <message>` through one catch at the top of the command; the whole stdout text is computed before the first write. (decision-146)
+
+The contract demands nothing on stdout on failure. The git helpers and readMap already throw with the cause (not a repository, no commit, unreadable map), so one catch covers every case without a check per cause.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## The CLI uses memory-store's own root resolution (MEMORY_STORE_ROOT, else ~/.pi/memory_store) and takes no root option; its test runs it as a child process with MEMORY_STORE_ROOT pointing at a temporary root and seeds facts with the real mapWrite under repoStoreName of the temporary repository. (decision-147)
+
+A root parameter would exist only for the test. The process-level test covers the bin surface, the exit codes and the read-only guarantee, and never touches the real store. seedMapFile of the test kit writes to the fixed store name `repo`, which the CLI would not read.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## `cli` waits for `remove-map-move`. (decision-148)
+
+Both change README.md; the removal is the small one and goes first.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## bun.lock is in the files of `cli` but changes only when `bun install --frozen-lockfile` refuses after the `bin` entry is added; the memory-store pin lines must stay byte-identical. (decision-149)
+
+The hooks of factory.yaml install with --frozen-lockfile, so a lock that no longer matches package.json would fail the merge; the memory-store commit is pinned only in bun.lock.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## repo-map's own map was cleaned with the map tools in the orchestrating turn, not by a task: map/factory/repo-map-source retired (migration tour of the factory's source, no files); facts 7bc and 81s of map/memory-store/api retired (log API and pluginLogs that repo-map no longer calls, no files); fact frg rewritten without the 'gone' and 'between commits' wording and with the store root rule; fact dm6 of map/repo/git-helpers replaced by a fact without line numbers about the three test helper sets. (decision-150)
+
+The map is data in memory-store, not a repository file, so no commit can carry it. The retired facts were tombstones, migration notes or line-numbered tours; what was still true and not readable from the code was kept in the two rewritten facts.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## Repair actions (ActionSpec.repair: true): waves.start, waves.add, tasks.update, plans.finish. tasks.approve, waves.update, contracts.apply, plans.get, plans.report stay listed (decision-151)
+
+Plans start on approval and land by themselves, so these four are repair or the factory's own calls. tasks.approve is still needed: a standalone task waiting_approve (merge: review, and now a fast-lane task on a red base) is approved with it. waves.update is still how a running wave's requirement changes. The contract keeps contracts.apply and plans.get
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## agentActions(role) stays the callable list (permission check in callFactoryTool); a new offeredActions(role) without repair actions builds the Pi tool schema and tool-sizes (decision-152)
+
+The CLI calls callFactoryTool as role supervisor, and the factory calls plans.finish/plans.get as supervisor itself. Filtering the permission list would break both
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## A fast-lane task red on its base rests waiting_approve with the BASE_RED reason, uncharged, like a wave task. It does not merge over the red base (decision-153)
+
+The safety rule: nothing reaches a branch without passing gates on its tree. One existing path (runMerge base-red rest, tasks.approve merges again) instead of a second. Standard standalone tasks are unchanged: their rounds run gates
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## contracts.apply creates through the same applyContract path as contract_write; the creates parameter goes away (decision-154)
+
+One create path for all three callers instead of a second
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## tool-sizes.md is regenerated once, by the docs task (decision-155)
+
+Two tasks change tool sizes (listing, add_task change description). One regeneration avoids a file overlap between them
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## The goal is split by repository on the supervisor's ruling: this wave builds the repo-map side (mapMove removed from the library, the CLI, repo-map's own map cleaned); the factory's map_move tool, the 'no line numbers' text of the map tools, the repo-map bump and the clean-up of the agent-factory-dev map belong to wave lean-2/specification-23. (decision-156)
+
+Those parts live in ~/git/agent-factory-dev and in the store agent-factory-dev, which this wave's tasks and map tools cannot reach; the supervisor handed them to the factory wave, so they are neither a deviation nor a follow-up of this wave.
+
+Wave lean-2/specification-24
+
+From: plan-15
+
+## The plan log is a memory-store Log of `event` actions under an outer lock `run/plan-state.lock`. Every append folds the whole log and writes `run/plan-state.json` atomically. Reads only read the fold file. (decision-157)
+
+This mirrors the wave log (outer lock plus Log.event). The Log's own lock path is `run/plan.lock`, so the outer lock must have a different name. Refolding the small log on every append heals a fold left behind by a crash, and reads still never replay the log.
+
+Wave lean-2/specification-22
+
+From: plan-15
+
+## `declared` and PlanState also carry `worktree`. PlanState replaces the `Plan` type and `run/plan.md` entirely. (decision-158)
+
+The landing needs the central worktree. One home for a plan's identity, and no reader of the old format.
+
+Wave lean-2/specification-22
+
+From: plan-15
+
+## A failed proof of the central tip does not append `landing_failed`; only merges that did not land do. (decision-159)
+
+A failed proof is proven again and the plan lands by itself once it passes. Recording it would have blocked that automatic landing or needed a text match on the error. The supervisor still gets it as a wave note.
+
+Wave lean-2/specification-22
+
+From: plan-15
+
+## 'Landed now' means `landed` is set and no wave of the plan was declared after `landed.at`. (decision-160)
+
+An approved specification can add a wave to a plan that has already landed. The fold's stage alone cannot see that, and readers such as isDependencyReady need to know the plan was reopened. Asking git was what the goal removes.
+
+Wave lean-2/specification-22
+
+From: plan-15
+
+## Landing cards and failures still reach the supervisor as `by: plan` / `plan_failed` notes on the last ended wave. Nothing reads those notes back to decide anything. (decision-161)
+
+Delivery works and moving notices to a plan feature is a separate change. The goal asks that the state be read from the plan log, and the inference is gone.
+
+Wave lean-2/specification-22
+
+From: plan-15
+
+## The minors wave is declared through `appendPlanEvent`'s function form (check, declare, then record `minors_declared` in one locked step). The minors lock file and the scan for the wave tag are dropped. (decision-162)
+
+Doing it 'once' becomes a compare-and-append on the plan log rather than a lock file plus an inference from waves.
+
+Wave lean-2/specification-22
+
+From: plan-15
+
+## This wave keeps the existing listWaves/planWaves calls and does not change when writePlanReport runs. (decision-163)
+
+Wave specification-21 owns listWaves({plan}) and the report timing in parallel. Touching them here would only add merge conflicts.
+
+Wave lean-2/specification-22
+
+From: plan-15
+
+## readMemory keeps the order of its facts as today (newest `updated` first, `activeFacts`); the contract store-structured-reads was corrected, it had said 'the order the memory file keeps them'. (decision-164)
+
+agent-factory src/store.ts `facts` documents 'newest first', repo-map reads through the same call, and ts/store/read.test.ts asserts the order; the goal asks for structured reads, not for a new order.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## `undeclared_directory` is thrown by readMemory and readDocument only (through `checkWritable`, renamed `checkDeclared`); readMemories keeps rendering every path with the code it shows today. (decision-165)
+
+The contract lists the code for the structured reads; agent-factory still parses the `— not_found` heading of the rendered text, so a changed code there would turn a missing document into an empty one until it moves to the structured reads.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## The kept state is `<base>.fold` beside `<base>.jsonl`, one JSON object `{ version, seq, state }`; the name is now in the contract log-persisted-fold with the invariant that it ends in neither `.json` nor `.md`. (decision-166)
+
+The factory keeps logs in a memory_store's `run` directory, where listMemories lists every non-dot `.json` file as a (corrupt) memory and every `.md` as a document; the removed `.state.json` cache had exactly this defect.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## folded() decides 'current' by comparing the kept seq with the seq of the log's last parseable line, read from the end of the file, without parsing every line or calling `step`. (decision-167)
+
+Parsing the whole log costs about as much as replaying it; a check that parses everything would make the kept fold pointless.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## A kept state that is not current is always rebuilt from `initial` over the whole log inside the log's lock, never caught up from its own seq in folded(); under the lock it is first re-checked. (decision-168)
+
+After a crash inside purge the kept state still holds the purged item, so catching up would be wrong; the lock keeps a late rebuild from overwriting a newer state a writer just wrote, and the re-check spares the rebuild when the reader only raced a writer.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## On every write `step` runs before the append (for purge before the log is rewritten), the kept file is written after it. (decision-169)
+
+The contract demands that a throwing `step` appends nothing; a crash after the append leaves the kept state behind, which folded() detects by seq.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## state(), get, query, since and render stay replays of the log; only folded() reads the kept state. (decision-170)
+
+The kept state is the consumer's fold, not the item list; mixing the two would bring back the `.state.json` cache that decision-187 cut.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## Task cut: `retire-keeps` and `log-fold` start at once, `store-reads` waits for `retire-keeps` (both touch ts/store/write.ts through the rename), `readme` is a documenter task after all three. (decision-171)
+
+README.md is the one file both halves of the wave describe; a task of its own keeps the two code halves parallel.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## Three existing tests change with approval: the retire test in write.test.ts (new behaviour), the export list in read.test.ts (`readDocument` added), the identifier and title of the `checkWritable` test in paths.test.ts (rename only). (decision-172)
+
+Each asserts exactly what the goal changes; all other existing tests must pass unchanged.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## Map: retired two facts of map/ts/scaffold (they named the removed ts/plugin and repeated export lists), corrected map/factory/records-primitive (no `.state.json` any more), added map/ts/log-files and map/ts/store-reads. (decision-173)
+
+The coders get the listing trap for log sidecars and the consumers' reliance on the read order as facts instead of rediscovering them.
+
+Wave lean-2/specification-20
+
+From: plan-15
+
+## fold.json holds {seq, declaration, fold}; readWave reads it plus the log actions up to seq; an append first folds log actions past seq (crash), then appends and rewrites fold.json under the existing log lock (decision-174)
+
+readers take no lock yet never see an event without its fold, and a crash between log and fold write heals at the next append without a replay path
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## WaveFile keeps its events (read eagerly for the listed waves only) (decision-175)
+
+about 15 readers use events (rulings, untold messages, began/ended); listings are now bounded by scope, so reading the events of a few waves is cheap and no caller changes shape
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## The index is wavesDir()/index/<encoded repo>.json mapping wave id to endedAt (null while not final); open means not final, not waveClosed (decision-176)
+
+merging and blocked waves are still active; waveClosed would hide merging waves. endedAt lets 'recent' be answered from the index without reading every wave
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## Recent window 24 hours (RECENT_WAVES_MS); ended entries older than it are pruned at index writes (decision-177)
+
+about 10 waves end per day; a day keeps the default listing small. Cost: a notifier session closed longer than a day misses the finished-wave notices of that time
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## plan scope scans the plan store's run/waves homes and keeps only waves still linked from wavesDir() (decision-178)
+
+a plan's waves live under its store by waveHome, so the bounded set is found without any index; removed waves keep their home but lose the link
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## findWave/waves.get resolve ids from the link names in wavesDir() and readWave; afterLook keeps reading after-waves by id (decision-179)
+
+a wave addressed by id may be ended long ago; searching a scoped listing would miss it
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## Format change ships scripts/migrate-wave-state.ts; no legacy reader (decision-180)
+
+AGENTS.md Formats rule; the supervisor runs it once at deploy
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## Document contracts are read from their file in the store folder; memories through readMemory (decision-181)
+
+memory-store does not export readDocument and changing that library is outside this repository; the file is memory-store's own document format
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## Fact texts stay byte-identical to the old rendering (decision-182)
+
+task records hold sha256 stamps of each fact text; a changed rendering would report every contract as changed after deploy
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## contracts.ts reportContractChange keeps listWaves() (default recent) (decision-183)
+
+recent holds every open wave, the only ones it acts on; leaving the file to the contract-reads task keeps the two tasks parallel
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## The test 'a runner of a plan's wave leaves the plan's report' is replaced, not kept (decision-184)
+
+it pins the per-step write the goal removes
+
+Wave lean-2/specification-21
+
+From: plan-15
+
+## No coder of this wave was told the changes to supervisor-action-listing, the contracts.apply part of contract-store, or plan-state (decision-185)
+
+No task of this wave builds against them: contract-reads only reads contracts and changes the contractKind literals in core-contracts.ts; report-writes only decides when writePlanReport is called and reads waves with listWaves({ plan }); plan-state, the repair flag and create-on-apply are built by the waves of specification-22 and specification-23
+
+Wave lean-2/specification-21
+
+From: plan-15
