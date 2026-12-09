@@ -142,12 +142,13 @@ export async function readDirectories(store: string): Promise<string[]> {
   return directories;
 }
 
-/** Whether the marker holds `"brainstorm": true`; a corrupt marker reads as unmarked so a listing still succeeds. */
+/** Whether the marker holds `"brainstorm": true`; a corrupt or vanished marker reads as unmarked so a listing still succeeds. */
 export async function isBrainstorm(store: string): Promise<boolean> {
   try {
     return (await readMarker(store)).brainstorm === true;
   } catch (error) {
-    if (error instanceof MemoryStoreError && error.code === "corrupt") return false;
+    const isUnmarked = error instanceof MemoryStoreError && (error.code === "corrupt" || error.code === "memory_store_missing");
+    if (isUnmarked) return false;
     throw error;
   }
 }
