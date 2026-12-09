@@ -15,7 +15,7 @@ const readText = promisify(readFile);
 const appendText = promisify(appendFile);
 const LOCK_WAIT_MS = 30_000;
 
-type FieldKind = "line" | "text" | "number" | "priority" | "refs" | "choice" | "lines";
+type FieldKind = "line" | "text" | "number" | "priority" | "choice" | "lines";
 type FieldOptions = { describe?: string; editable?: boolean; required?: boolean; nullable?: boolean; initial?: unknown };
 /** The value type of a field, widened by null when its options say `nullable: true`. */
 type Typed<Value, Options extends FieldOptions> = Options extends { nullable: true } ? Value | null : Value;
@@ -64,11 +64,6 @@ export const lines = <O extends FieldOptions>(options = {} as O): Field<Typed<st
   field<Typed<string[], O>>("lines", [], (value) => Array.isArray(value) && value.every(isLine), options);
 /** A number used only for ordering (higher first), never shown; 0 is the lowest. */
 export const priority = <O extends FieldOptions>(options = {} as O): Field<Typed<number, O>> => field("priority", 0, isNumber, options);
-/** Ids of items of `target` (`<store>:<id>` for another store's item). */
-export const refs = <O extends FieldOptions>(target: AnyRecord, options = {} as O): Field<Typed<string[], O>> => {
-  const refField = field<Typed<string[], O>>("refs", [], (value) => Array.isArray(value) && value.every(isString), options);
-  return { ...refField, describe: refField.describe || `ids of ${target.name} items` };
-};
 export function choice<const Options extends readonly string[], O extends FieldOptions = {}>(options: Options, fieldOptions = {} as O): Field<Typed<Options[number], O>> {
   if (options.length === 0) throw new MemoryStoreError("invalid", "choice needs at least one option");
   return field<Typed<Options[number], O>>("choice", undefined, (value) => options.includes(value as string), fieldOptions, options);
@@ -376,8 +371,11 @@ export class Log<F extends Fields = Fields, S = unknown> {
   private locked<T>(act: () => Promise<T>): Promise<T> {
     const previous = LOCAL_QUEUES.get(this.lockPath) ?? Promise.resolve();
     const run = previous.then(() => withLock(this.lockPath, `log ${this.file} is busy`, LOCK_WAIT_MS, act));
-    LOCAL_QUEUES.set(this.lockPath, run.catch(() => undefined));
-    return run;
+    const tail = run.catch(() => undefined);
+    LOCAL_QUEUES.set(this.lockPath, tail);
+    return run.finally(() => {
+      if (LOCAL_QUEUES.get(this.lockPath) === tail) LOCAL_QUEUES.delete(this.lockPath);
+    });
   }
 
   schema(schemaName: string): Schema {
@@ -530,22 +528,4 @@ export class Role {
       },
     };
   }
-
-  /** Per log the diff since `since` (0 when absent), and the seq each log was read at for the next call. */
-  async context(since: ReadonlyMap<Log, number>): Promise<{ text: string; seqs: Map<Log, number> }> {
-    const seqs = new Map<Log, number>();
-    const parts: string[] = [];
-    for (const [log, schemaName] of this.table) {
-      const { diff, toSeq } = await diffSince(log, schemaName, since.get(log) ?? 0);
-      seqs.set(log, toSeq);
-      if (diff) parts.push(`# ${log.record.name}\n${diff}`);
-    }
-    return { text: parts.join("\n\n"), seqs };
-  }
-}
-
-/** The schema's diff of the actions after `seenSeq`, and the seq the log was read at. */
-async function diffSince(log: Log, schemaName: string, seenSeq: number): Promise<{ diff: string; toSeq: number }> {
-  const actions = await log.since(seenSeq);
-  return { diff: log.schema(schemaName).diff(actions), toSeq: Math.max(seenSeq, lastSeq(actions)) };
 }
