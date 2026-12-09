@@ -1359,3 +1359,123 @@ No task of this wave builds against them: contract-reads only reads contracts an
 Wave lean-2/specification-21
 
 From: plan-15
+
+## Repair actions (ActionSpec.repair: true): waves.start, waves.add, tasks.update, plans.finish. tasks.approve, waves.update, contracts.apply, plans.get, plans.report stay listed (decision-186)
+
+Plans start on approval and land by themselves, so these four are repair or the factory's own calls. tasks.approve is still needed for waiting_approve tasks. waves.update is how a running wave's requirement changes
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## agentActions(role) stays the callable list; offeredActions(role) without repair actions builds the Pi tool schema and tool-sizes (decision-187)
+
+The CLI and the factory's own calls (plans.finish, plans.get) go through callFactoryTool as supervisor
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## A fast-lane task red on its base rests waiting_approve with BASE_RED, uncharged, like a wave task. It does not merge over a red base (decision-188)
+
+Safety rule: nothing reaches a branch without gates passing on its tree. Reuses the existing runMerge base-red path
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## contracts.apply creates through the same applyContract path as contract_write; the creates parameter goes away (decision-189)
+
+One create path for all callers
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## tool-sizes.md is regenerated once, by the docs task (decision-190)
+
+Several tasks change tool sizes; one regeneration avoids file overlap
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## map-tools stops importing mapMove but does not bump repo-map in bun.lock (decision-191)
+
+Wave lean-2/specification-24 has not landed its removal of mapMove (repo-map master still exports it). A task cannot wait for another wave. The factory drops the import, so either repo-map version works
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## The map cleanup (part b of the addition) was done by scouts in the orchestrating turn, not by a task (decision-192)
+
+It is map-only work through map tools and changes no repository file
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## Repair actions (ActionSpec.repair: true): waves.start, waves.add, tasks.update, plans.finish. tasks.approve, waves.update, contracts.apply, plans.get, plans.report stay listed (decision-193)
+
+Plans start on approval and land by themselves, so these four are repair or the factory's own calls. tasks.approve is still needed for waiting_approve tasks. waves.update is how a running wave's requirement changes
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## agentActions(role) stays the callable list; offeredActions(role) without repair actions builds the Pi tool schema and tool-sizes (decision-194)
+
+The CLI and the factory's own calls (plans.finish, plans.get) go through callFactoryTool as supervisor
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## A fast-lane task red on its base rests waiting_approve with BASE_RED, uncharged, like a wave task. It does not merge over a red base (decision-195)
+
+Safety rule: nothing reaches a branch without gates passing on its tree. Reuses the existing runMerge base-red path
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## contracts.apply creates a missing contract; the wave's task does it through the existing applyContract path (decision-196)
+
+One create path for all callers. The contract no longer prescribes the implementation, but the task's way meets the contract
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## The contract-store Reads change and the store.ts error clause are not passed to any coder of this wave (decision-197)
+
+No task of this wave changes src/contracts.ts or src/store.ts; specification-21 owns the reads
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## tool-sizes.md is regenerated once, by the docs task (decision-198)
+
+Several tasks change tool sizes; one regeneration avoids file overlap
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## map-tools stops importing mapMove but does not bump repo-map in bun.lock (decision-199)
+
+Wave lean-2/specification-24 has not landed its removal of mapMove; a task cannot wait for another wave, and dropping the import works with either repo-map version
+
+Wave lean-2/specification-23
+
+From: plan-15
+
+## The map cleanup was done by scouts in the orchestrating turn, not by a task (decision-200)
+
+It is map-only work through map tools and changes no repository file
+
+Wave lean-2/specification-23
+
+From: plan-15
