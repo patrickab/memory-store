@@ -273,7 +273,7 @@ export class Log<F extends Fields = Fields, S = unknown> {
       const item = replay(actions).find((live) => live.id === id);
       if (!item) throw new MemoryStoreError("not_found", `no item ${id} in ${this.file}`);
       if (item.seq > based_on_seq) throw new StaleEdit(id, actions.filter((action) => action.id === id && action.seq > based_on_seq));
-      await this.appendLocked(actions, (seq) => ({ op: "edit", id, based_on_seq, data: changes as Record<string, unknown>, seq, by, reason }));
+      await this.appendLocked(actions, [{ op: "edit", id, based_on_seq, data: changes as Record<string, unknown>, seq: lastSeq(actions) + 1, by, reason }]);
     });
     return (await this.get(id)) as Item<F>;
   }
@@ -282,7 +282,7 @@ export class Log<F extends Fields = Fields, S = unknown> {
     await this.locked(async () => {
       const actions = await this.readActions();
       if (!replay(actions).some((live) => live.id === id)) throw new MemoryStoreError("not_found", `no item ${id} in ${this.file}`);
-      await this.appendLocked(actions, (seq) => ({ op: "remove", id, seq, by, reason }));
+      await this.appendLocked(actions, [{ op: "remove", id, seq: lastSeq(actions) + 1, by, reason }]);
     });
   }
 
@@ -305,6 +305,23 @@ export class Log<F extends Fields = Fields, S = unknown> {
   /** Something that happened and forms no state, e.g. a notice. */
   async event(data: Record<string, unknown>, by: string): Promise<Action> {
     return this.append((seq) => ({ op: "event", data, seq, by }));
+  }
+
+  /**
+   * Compare-and-append: `decide` sees the log under its lock and returns the changes to append, or null for none.
+   * - All changes are checked before any is written, then written in one append; resolves them, or null for null
+   * - `decide` must not call a write method of this Log: it runs inside the lock they wait for
+   */
+  async appendWith(decide: (view: LogView<F, S>) => Change<F>[] | null | Promise<Change<F>[] | null>, by: string): Promise<Action[] | null> {
+    return this.locked(async () => {
+      const actions = await this.readActions();
+      const fold = this.fold;
+      const view: LogView<F, S> = { items: replay(actions) as Item<F>[], seq: lastSeq(actions), fold: fold ? await this.foldOf(fold, actions) : undefined };
+      const changes = await decide(view);
+      if (changes === null) return null;
+      if (changes.length === 0) return [];
+      return this.appendLocked(actions, this.draftChanges(actions, changes, by));
+    });
   }
 
   async state(): Promise<Item<F>[]> {
@@ -422,28 +439,64 @@ export class Log<F extends Fields = Fields, S = unknown> {
   }
 
   private async append(build: (seq: number, nextId: number) => Omit<Action, "at">): Promise<Action> {
-    return this.locked(async () => this.appendLocked(await this.readActions(), build));
+    return this.locked(async () => {
+      const actions = await this.readActions();
+      const [action] = await this.appendLocked(actions, [build(lastSeq(actions) + 1, nextIdNumber(actions))]);
+      return action as Action;
+    });
   }
 
-  /** Holding the lock: seq and the next id number come from the lines read under it. */
-  private async appendLocked(actions: Action[], build: (seq: number, nextId: number) => Omit<Action, "at">): Promise<Action> {
-    const nextId = Math.max(0, ...actions.map((action) => idNumber(action.id))) + 1;
-    const built = build(lastSeq(actions) + 1, nextId);
-    const action: Action = { seq: built.seq, at: new Date().toISOString(), by: built.by, op: built.op, id: built.id, based_on_seq: built.based_on_seq, data: built.data, reason: built.reason };
+  /**
+   * The one write path of add, edit, remove, event and appendWith. Holding the lock, `drafts` follow `actions` (the
+   * lines read under it) in one append, after the kept fold is stepped over them, so a throwing step writes nothing.
+   */
+  private async appendLocked(actions: Action[], drafts: Omit<Action, "at">[]): Promise<Action[]> {
+    const at = new Date().toISOString();
+    const appended = drafts.map((draft): Action => ({ seq: draft.seq, at, by: draft.by, op: draft.op, id: draft.id, based_on_seq: draft.based_on_seq, data: draft.data, reason: draft.reason }));
     const fold = this.fold;
-    const foldedAfterAppend = fold ? await this.foldAfter(fold, actions, action) : undefined;
+    const foldedAfterAppend = fold ? await this.foldAfter(fold, actions, appended) : undefined;
     const fileText = await ifMissing(readText(this.file, "utf8"), "");
     const isTorn = fileText.length > 0 && !fileText.endsWith("\n");
-    await appendText(this.file, `${isTorn ? "\n" : ""}${JSON.stringify(action)}\n`);
+    const appendedLines = appended.map((action) => `${JSON.stringify(action)}\n`).join("");
+    await appendText(this.file, `${isTorn ? "\n" : ""}${appendedLines}`);
     if (fold && foldedAfterAppend) await this.writeKeptFold(fold, foldedAfterAppend);
-    return action;
+    return appended;
   }
 
-  /** The fold once `action` follows `actions`, stepped from the kept state when it is current for `actions`. */
-  private async foldAfter(fold: Fold<S>, actions: Action[], action: Action): Promise<Folded<S>> {
+  /** The fold once `appended` follow `actions`. */
+  private async foldAfter(fold: Fold<S>, actions: Action[], appended: Action[]): Promise<Folded<S>> {
+    const base = await this.foldOf(fold, actions);
+    return { seq: lastSeq([...actions, ...appended]), state: foldActions({ ...fold, initial: base }, appended) };
+  }
+
+  /** The fold's state after `actions`: the kept state when it is current for them, else a replay. */
+  private async foldOf(fold: Fold<S>, actions: Action[]): Promise<S> {
     const kept = await this.readKeptFold(fold);
-    const base = kept?.seq === lastSeq(actions) ? kept.state : foldActions(fold, actions);
-    return { seq: action.seq, state: fold.step(base, action) };
+    return kept?.seq === lastSeq(actions) ? kept.state : foldActions(fold, actions);
+  }
+
+  /** The actions `changes` stand for after `actions`, checked in order against the items as the earlier changes leave them. */
+  private draftChanges(actions: Action[], changes: Change<F>[], by: string): Omit<Action, "at">[] {
+    const liveIds = new Set(replay(actions).map((item) => item.id));
+    let seq = lastSeq(actions);
+    let nextId = nextIdNumber(actions);
+    return changes.map((change): Omit<Action, "at"> => {
+      seq += 1;
+      switch (change.op) {
+        case "add": {
+          const filled = this.withDefaults(change.data as Record<string, unknown>);
+          this.record.check(filled);
+          const id = `${this.record.name}-${nextId++}`;
+          liveIds.add(id);
+          return { op: "add", id, data: filled, seq, by, reason: change.reason };
+        }
+        case "remove":
+          if (!liveIds.delete(change.id)) throw new MemoryStoreError("not_found", `no item ${change.id} in ${this.file}`);
+          return { op: "remove", id: change.id, seq, by, reason: change.reason };
+        case "event":
+          return { op: "event", data: change.data, seq, by };
+      }
+    });
   }
 
   /** The kept fold of `fold`'s version; undefined when the file is missing, malformed or of another version. */
@@ -459,10 +512,28 @@ export class Log<F extends Fields = Fields, S = unknown> {
   }
 }
 
+/** One change `appendWith`'s decide asks for. */
+export type Change<F extends Fields = Fields> =
+  | { op: "add"; data: Partial<Values<F>>; reason?: string }
+  | { op: "remove"; id: string; reason?: string }
+  | { op: "event"; data: Record<string, unknown> };
+
+/** The log as `appendWith`'s decide sees it under the lock. */
+export type LogView<F extends Fields = Fields, S = unknown> = {
+  /** Live items, as state() answers at this moment. */
+  items: Item<F>[];
+  /** Last seq of the log, 0 when empty or missing. */
+  seq: number;
+  /** The fold's state at `seq`; undefined when the Log has no fold. */
+  fold: S | undefined;
+};
+
 /** The content of `<base>.fold`. */
 type KeptFold<S> = { version: string } & Folded<S>;
 
-const foldActions = <S>(fold: Fold<S>, actions: Action[]): S => actions.reduce((state, action) => fold.step(state, action), fold.initial);
+const nextIdNumber = (actions: Action[]): number => Math.max(0, ...actions.map((action) => idNumber(action.id))) + 1;
+
+const foldActions = <S>(fold: Pick<Fold<S>, "initial" | "step">, actions: Action[]): S => actions.reduce((state, action) => fold.step(state, action), fold.initial);
 
 const lastSeq = (actions: Action[]): number => actions.at(-1)?.seq ?? 0;
 

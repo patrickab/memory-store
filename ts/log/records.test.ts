@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemoryStore, listMemories } from "../store/index.ts";
-import type { MemoryStoreError } from "../util.ts";
-import { Log, Role, StaleEdit, boolean, choice, json, line, lines as linesField, number, priority, record, schema, text, type Action, type Fold, type Item } from "./index.ts";
+import type { ErrorCode, MemoryStoreError } from "../util.ts";
+import { Log, Role, StaleEdit, boolean, choice, json, line, lines as linesField, number, priority, record, schema, text, type Action, type Change, type Fold, type Item, type LogView } from "./index.ts";
 
 const idea = record("idea", {
   describe: "An idea to build.",
@@ -369,3 +369,88 @@ test("a schema renders and diffs boolean as true/false and json as one-line JSON
   expect(await log.render("user")).toBe(`## ${item.id} (seq 2)\n- done: false\n- plan: ${planText}\n- draft: ${planText}`);
   expect(await log.diff("user", 0)).toBe(`seq 1 add ${item.id} by user: done: true; plan: ${planText}; draft: null\nseq 2 edit ${item.id} by user: done: false; draft: ${planText}`);
 });
+
+test("appendWith hands decide the live items, last seq and fold state, once per call", async () => {
+  const views: LogView<typeof idea.fields, IdeaSummary>[] = [];
+  const captureView = (view: LogView<typeof idea.fields, IdeaSummary>) => {
+    views.push(view);
+    return null;
+  };
+  await newFoldedLog().appendWith(captureView, "user");
+  expect(views).toEqual([{ items: [], seq: 0, fold: summaryFold.initial }]);
+
+  const log = newFoldedLog();
+  const first = await log.add({ title: "a", size: 1 }, "user");
+  await log.add({ title: "b", size: 1 }, "user");
+  await log.remove(first.id, "user");
+  await log.appendWith(captureView, "user");
+  expect(views).toHaveLength(2);
+  expect(views[1]).toEqual({ items: await log.state(), seq: 3, fold: (await fullFold()).state });
+
+  let plainViews = 0;
+  await newLog().appendWith((view) => {
+    plainViews += 1;
+    expect(view.fold).toBeUndefined();
+    return null;
+  }, "user");
+  expect(plainViews).toBe(1);
+});
+
+test("appendWith writes nothing for null and [] and resolves them", async () => {
+  const log = newFoldedLog();
+  await log.add({ title: "a", size: 1 }, "user");
+  const before = await readFile(file, "utf8");
+  expect(await log.appendWith(() => null, "user")).toBeNull();
+  expect(await log.appendWith(async () => [], "user")).toEqual([]);
+  expect(await readFile(file, "utf8")).toBe(before);
+});
+
+test("appendWith writes a list of add, remove and event with consecutive seqs and ids continuing the log's", async () => {
+  const log = newFoldedLog();
+  const first = await log.add({ title: "a", size: 1 }, "user");
+  await log.add({ title: "b", size: 1 }, "user");
+  const changes: Change<typeof idea.fields>[] = [
+    { op: "add", data: { title: "c", size: 2 }, reason: "why" },
+    { op: "remove", id: first.id },
+    { op: "event", data: { note: "x" } },
+    { op: "add", data: { title: "d", size: 3 } },
+    { op: "remove", id: "idea-3" },
+  ];
+  const written = await log.appendWith(() => changes, "planner");
+  expect(written?.map((action) => [action.seq, action.op, action.id, action.by])).toEqual([
+    [3, "add", "idea-3", "planner"],
+    [4, "remove", first.id, "planner"],
+    [5, "event", undefined, "planner"],
+    [6, "add", "idea-4", "planner"],
+    [7, "remove", "idea-3", "planner"],
+  ]);
+  expect((await lines()).slice(2)).toEqual(JSON.parse(JSON.stringify(written)));
+  expect((await log.state()).map((item) => [item.id, item.title])).toEqual([["idea-2", "b"], ["idea-4", "d"]]);
+  expect(await newFoldedLog(throwingFold).folded()).toEqual(await fullFold());
+});
+
+test("appendWith writes nothing when a change is invalid or decide throws", async () => {
+  const log = newFoldedLog();
+  await log.add({ title: "a", size: 1 }, "user");
+  const before = { log: await readFile(file, "utf8"), fold: await readFile(foldPath(), "utf8") };
+  const valid: Change<typeof idea.fields> = { op: "add", data: { title: "ok", size: 1 } };
+  const refusals: [Change<typeof idea.fields>[], ErrorCode][] = [
+    [[valid, { op: "add", data: { title: "no size" } }], "invalid"],
+    [[valid, { op: "add", data: { title: "bad", size: "1" as unknown as number } }], "invalid"],
+    [[valid, { op: "remove", id: "idea-99" }], "not_found"],
+    [[valid, { op: "remove", id: "idea-1" }, { op: "remove", id: "idea-1" }], "not_found"],
+  ];
+  for (const [changes, code] of refusals) {
+    expect(await log.appendWith(() => changes, "user").catch((error: MemoryStoreError) => error.code)).toBe(code);
+  }
+  const thrown = new Error("decide failed");
+  expect(await log.appendWith(() => { throw thrown; }, "user").catch((error: unknown) => error)).toBe(thrown);
+  expect({ log: await readFile(file, "utf8"), fold: await readFile(foldPath(), "utf8") }).toEqual(before);
+});
+
+test("concurrent appendWith calls through separate Logs that add a key only when missing end with one item", async () => {
+  const addKeyIfMissing = (view: LogView<typeof idea.fields>): Change<typeof idea.fields>[] =>
+    view.items.some((item) => item.title === "key") ? [] : [{ op: "add", data: { title: "key", size: 1 } }];
+  await Promise.all(Array.from({ length: 30 }, () => newLog().appendWith(addKeyIfMissing, "user")));
+  expect((await newLog().state()).map((item) => item.title)).toEqual(["key"]);
+}, 30_000);
