@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStoreError } from "../util.ts";
+import { listMemories, readMemory } from "./read.ts";
 import { applyMemoryOps, createMemoryStore, type MemoryOpResult } from "./write.ts";
 
 let directory: string;
@@ -171,7 +172,7 @@ describe("applyMemoryOps", () => {
     expect(facts).toEqual([{ id, text: "sessions", created: before.created, updated: expect.any(String) }]);
   });
 
-  test("retire removes the fact; a memory left without facts is deleted", async () => {
+  test("retire removes the fact; a memory left without facts is kept", async () => {
     await createMemoryStore("p", [], { root });
     const file = join(root, "p/m.json");
     const keep = await addId("p", "m", "keep", "M");
@@ -186,7 +187,11 @@ describe("applyMemoryOps", () => {
     expect((await readJson(file)).facts.map((fact: any) => fact.id)).toEqual([keep]);
     expect(await exists(join(root, "p/missing.json"))).toBe(false);
     await applyMemoryOps("p", [{ op: "retire", path: "m", id: keep }], { root });
-    expect(await exists(file)).toBe(false);
+    expect(await readJson(file)).toEqual({ description: "M", facts: [] });
+    expect(await readMemory("p", "m", { root })).toEqual({ description: "M", facts: [] });
+    const listed = await listMemories("p", "", { root });
+    expect(JSON.stringify(listed)).toContain('"facts":0');
+    expect(errors(await applyMemoryOps("p", [{ op: "add", path: "m", text: "again" }], { root }))).toEqual([null]);
   });
 
   test("retired facts of an old file are ignored and dropped on the next write", async () => {

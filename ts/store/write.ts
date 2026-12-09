@@ -2,7 +2,7 @@
  *
  * Every operation runs under the one pid lock of its root (`<root>/.locks/root.pidlock`); there are no per-file locks.
  */
-import { chmod, mkdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { withLock } from "../lock.ts";
 import { type ErrorCode, MemoryStoreError, writeAtomic } from "../util.ts";
@@ -220,8 +220,8 @@ function failure(op: unknown, error: MemoryStoreError): MemoryOpResult {
   return { ok: false, op: fields.op ?? null, path: fields.path ?? null, error: error.code, message: error.message };
 }
 
-/** What one file's ops leave: its new text, its deletion (a memory left without facts), or null when unchanged. */
-type FileOutcome = { text: string } | "delete" | null;
+/** What one file's ops leave: its new text, or null when unchanged. */
+type FileOutcome = { text: string } | null;
 
 /** Applies the ops of one file and fills `results`. */
 async function applyToFile(file: string, fileOps: ValidOp[], results: MemoryOpResult[], indexes: number[]): Promise<FileOutcome> {
@@ -259,7 +259,7 @@ async function applyToFile(file: string, fileOps: ValidOp[], results: MemoryOpRe
     }
   });
   if (!isChanged || memory === null) return null;
-  return memory.facts.length === 0 ? "delete" : { text: dumpMemory(memory) };
+  return { text: dumpMemory(memory) };
 }
 
 /** One result per op, in the order of `ops`; `ops` is unvalidated input. */
@@ -291,10 +291,6 @@ async function applyLocked(root: string, store: string, ops: readonly unknown[])
     try {
       const outcome = await applyToFile(file, fileOps, results, indexes);
       if (outcome === null) continue;
-      if (outcome === "delete") {
-        await rm(file, { force: true });
-        continue;
-      }
       await mkdir(dirname(file), { recursive: true, mode: DIRECTORY_MODE });
       await writeAtomic(file, outcome.text, FILE_MODE);
     } catch (error) {
