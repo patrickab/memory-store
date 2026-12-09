@@ -10,7 +10,7 @@ File-based memory for agents. Facts live in JSON files, documents in markdown, l
 | **memory_store** | Folder in the root marked by a `.memory_store` file, addressed by relative path (`user`, `my-project/run-1`). Can be nested. |
 | **declared directory** | Subfolder of a memory_store, declared on creation (`map`, `handoffs`). Writes go only to the top level or into a declared directory. |
 | **memory** | Fact list `<path>.json` with a description, addressed without extension (`map/auth`). |
-| **fact** | One entry of a memory: random id (`k3f`), text, timestamps. `update` keeps the id and replaces the text, `retire` deletes the fact. |
+| **fact** | One entry of a memory: random id (`k3f`), text, timestamps. `update` keeps the id and replaces the text, `retire` removes the fact. |
 | **document** | Markdown `<path>.md`, addressed with extension (`run/contract.md`). |
 | **log** | Append-only JSON lines `<path>.jsonl` of typed records, with `<path>.lock` beside it. The state is replayed from the `.jsonl` alone. |
 
@@ -49,7 +49,7 @@ memory-store -h | --help
 | `describe` | `path`, `description` |
 | `write_doc` | `path` (ends `.md`), `text` |
 
-- No dead data is kept: `update` replaces the text in place, `retire` removes the fact, a memory left without facts is deleted
+- No dead data is kept: `update` replaces the text in place, `retire` removes the fact; a memory whose last fact is retired stays as an empty memory with its description, no op deletes a memory file
 - Older files with retired facts still read: retired entries are ignored and dropped on the next write to the file
 
 ```bash
@@ -83,6 +83,8 @@ Another Bun repository depends on it in its `package.json`, by git or by local p
 - `createMemoryStore`: create a memory_store and declare directories
 - `listMemories`, `renderList`: the listing and its text as `ls` prints it
 - `readMemory`: one memory's description and active facts
+- `readDocument`: one document's text exactly as stored
+- Failures: every failed read throws `MemoryStoreError` with a `code`; only `not_found` means the memory or document is absent, `memory_store_missing`, `invalid_path`, `undeclared_directory` and `corrupt` are different facts
 - `readMemories`: rendered text of memories and documents, as `read` prints it
 - `applyMemoryOps`: apply ops, one result per op (`MemoryOp`, `MemoryOpResult`)
 - `MemoryStoreError` (`code`, `message`), `ErrorCode`, `isBusy`
@@ -92,9 +94,9 @@ Another Bun repository depends on it in its `package.json`, by git or by local p
 - `record`: a record type with named fields
 - `line`, `text`, `number`, `lines`, `priority`, `refs`, `choice`: field builders
 - `schema`: the operations an agent may run on a record
-- `Log`: one `.jsonl` log; append actions, `state()` gives the current items
+- `Log`: one `.jsonl` log; append actions, `state()` gives the current items; optional fourth constructor argument `{ fold }` and `folded()` give the folded state with its seq, kept in `<base>.fold` beside the log, written under the append's lock, rebuilt from the log when missing, of another version or behind; deleting the file is safe
 - `Role`, `StaleEdit`: agent roles over logs with one generated tool each, the conflict error of an outdated edit
-- Types: `Field`, `Item`, `RecordType`, `Op`, `Action`, `SchemaOp`, `Schema`, `RecordTool`
+- Types: `Field`, `Item`, `RecordType`, `Op`, `Action`, `Fold`, `SchemaOp`, `Schema`, `RecordTool`
 
 **Locks and files**
 - `withLock`, `lockFile`, `unlockFile`, `lockHeld`, `procStart`: pid lock files (`<pid> <start time>`, Linux `/proc`); a stale lock is taken over, a live one is `busy`
