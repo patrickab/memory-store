@@ -21,7 +21,15 @@ import {
 export interface Memory { description: string; facts: MemoryFact[] }
 export interface MemoryEntry { path: string; description: string; facts: number; updated: string | null; error?: "corrupt" }
 export interface DocumentEntry { path: string; bytes: number; modified: string }
-export interface MemoryListing { memoryStores: string[]; directories: string[]; memories: MemoryEntry[]; documents: DocumentEntry[] }
+export interface LogEntry { path: string; bytes: number; modified: string }
+export interface MemoryListing {
+  memoryStores: string[];
+  directories: string[];
+  memories: MemoryEntry[];
+  documents: DocumentEntry[];
+  brainstorms: string[];
+  logs: LogEntry[];
+}
 
 const MISSING_FILE_CODES = new Set(["ENOENT", "EISDIR", "ENOTDIR"]);
 
@@ -72,8 +80,13 @@ async function memoryEntry(store: string, file: string): Promise<MemoryEntry> {
   return { path, description: memory.description ?? "", facts: active.length, updated: latest || null };
 }
 
+async function fileEntry(store: string, file: string): Promise<DocumentEntry | LogEntry> {
+  const stats = await stat(file);
+  return { path: posixRelative(store, file), bytes: stats.size, modified: timestamp(stats.mtime) };
+}
+
 function emptyListing(): MemoryListing {
-  return { memoryStores: [], directories: [], memories: [], documents: [] };
+  return { memoryStores: [], directories: [], memories: [], documents: [], brainstorms: [], logs: [] };
 }
 
 export async function listMemories(memoryStore = "", path = "", options: StoreOptions = {}): Promise<MemoryListing> {
@@ -108,12 +121,9 @@ export async function listMemories(memoryStore = "", path = "", options: StoreOp
   }
   for (const child of await sortedChildren(folder)) {
     if (!(await isFile(child)) || baseName(child).startsWith(".")) continue;
-    if (child.endsWith(".json")) {
-      listing.memories.push(await memoryEntry(store, child));
-    } else if (child.endsWith(".md")) {
-      const stats = await stat(child);
-      listing.documents.push({ path: posixRelative(store, child), bytes: stats.size, modified: timestamp(stats.mtime) });
-    }
+    if (child.endsWith(".json")) listing.memories.push(await memoryEntry(store, child));
+    else if (child.endsWith(".md")) listing.documents.push(await fileEntry(store, child));
+    else if (child.endsWith(".jsonl")) listing.logs.push(await fileEntry(store, child));
   }
   return listing;
 }
@@ -138,6 +148,10 @@ export function renderList(listing: MemoryListing): string {
     for (const document of listing.documents) {
       lines.push(`- ${document.path} · ${document.bytes} bytes · modified ${document.modified}`);
     }
+  }
+  if (listing.logs.length) {
+    lines.push("logs:");
+    for (const log of listing.logs) lines.push(`- ${log.path} · ${log.bytes} bytes · modified ${log.modified}`);
   }
   return lines.length ? lines.join("\n") + "\n" : "(empty)\n";
 }

@@ -37,7 +37,7 @@ memory-store -h | --help
 
 - Options may stand anywhere; `--name value` and `--name=value` both work
 - `create`: idempotent, creates parents and declares the directories
-- `ls` without a memory_store lists the memory_stores of the root
+- `ls` without a memory_store lists the memory_stores of the root; with one it lists the folder's memories (`.json`), documents (`.md`) and logs (`.jsonl`, size and mtime only)
 - `read`: memories with `[id]` per fact (`--no-ids` omits them), documents verbatim
 - `apply`: a JSON list of ops from `--ops`, else stdin; one result line per op
 
@@ -88,7 +88,7 @@ Another Bun repository depends on it in its `package.json`, by git or by local p
 - `readMemories`: rendered text of memories and documents, as `read` prints it
 - `applyMemoryOps`: apply ops, one result per op (`MemoryOp`, `MemoryOpResult`)
 - `MemoryStoreError` (`code`, `message`), `ErrorCode`, `isBusy`
-- Types: `CreatedMemoryStore`, `Memory`, `MemoryFact`, `MemoryEntry`, `DocumentEntry`, `MemoryListing`
+- Types: `CreatedMemoryStore`, `Memory`, `MemoryFact`, `MemoryEntry`, `DocumentEntry`, `LogEntry`, `MemoryListing`
 
 **Log primitive**
 - `record`: a record type with named fields

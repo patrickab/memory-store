@@ -111,7 +111,7 @@ test("reads after update, retire, describe and a multi-fact add", async () => {
 });
 
 test("listMemories of root, store and directories", async () => {
-  const empty = { memoryStores: [], directories: [], memories: [], documents: [] };
+  const empty = { memoryStores: [], directories: [], memories: [], documents: [], brainstorms: [], logs: [] };
   expect(await listMemories("", "", options)).toEqual(empty);
   expect(await exists(root)).toBe(false);
   await createMemoryStore("user", [], options);
@@ -155,6 +155,8 @@ test("renderList renders every section", () => {
       { path: "bad", description: "", facts: 0, updated: null, error: "corrupt" },
     ],
     documents: [{ path: "run/c.md", bytes: 3, modified: "2026-01-02T03:04:05Z" }],
+    brainstorms: [],
+    logs: [],
   };
   expect(renderList(listing)).toBe([
     "memory_stores: p/a, p/b",
@@ -166,6 +168,40 @@ test("renderList renders every section", () => {
     "documents:",
     "- run/c.md · 3 bytes · modified 2026-01-02T03:04:05Z",
     "",
+  ].join("\n"));
+});
+
+test("listMemories lists the logs of the listed folder", async () => {
+  await createMemoryStore("p", ["run"], options);
+  await mkdir(join(root, "p/run"), { recursive: true });
+  await writeFile(join(root, "p/top.jsonl"), "{}\n");
+  for (const name of ["b.jsonl", "a.jsonl", "a.lock", "a.fold", ".hidden.jsonl"]) {
+    await writeFile(join(root, "p/run", name), "x");
+  }
+  await writeFile(join(root, "root.jsonl"), "x");
+
+  const top = await listMemories("p", "", options);
+  expect(top.logs.map((log) => [log.path, log.bytes])).toEqual([["top.jsonl", 3]]);
+  expect(top.logs[0]!.modified).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  const run = await listMemories("p", "run", options);
+  expect(run.logs.map((log) => log.path)).toEqual(["run/a.jsonl", "run/b.jsonl"]);
+  expect([run.memories, run.documents, run.brainstorms]).toEqual([[], [], []]);
+  expect((await listMemories("", "", options)).logs).toEqual([]);
+});
+
+test("renderList prints logs after documents and (empty) only without logs", () => {
+  const empty: MemoryListing = {
+    memoryStores: [], directories: [], memories: [], documents: [], brainstorms: [], logs: [],
+  };
+  const document = { path: "run/c.md", bytes: 3, modified: "2026-01-02T03:04:05Z" };
+  const log = { path: "run/plan.jsonl", bytes: 7, modified: "2026-01-02T03:04:06Z" };
+  const logLines = ["logs:", "- run/plan.jsonl · 7 bytes · modified 2026-01-02T03:04:06Z", ""];
+  expect(renderList(empty)).toBe("(empty)\n");
+  expect(renderList({ ...empty, logs: [log] })).toBe(logLines.join("\n"));
+  expect(renderList({ ...empty, documents: [document], logs: [log] })).toBe([
+    "documents:",
+    "- run/c.md · 3 bytes · modified 2026-01-02T03:04:05Z",
+    ...logLines,
   ].join("\n"));
 });
 
@@ -189,7 +225,9 @@ test("listMemories order and kinds", async () => {
   const map = await listMemories("B", "map", options);
   expect(map.memoryStores).toEqual(["B/map/inner"]);
   expect(map.directories).toEqual(["map/sub"]);
-  expect(await listMemories("B", "gone", options)).toEqual({ memoryStores: [], directories: [], memories: [], documents: [] });
+  expect(await listMemories("B", "gone", options)).toEqual({
+    memoryStores: [], directories: [], memories: [], documents: [], brainstorms: [], logs: [],
+  });
   expect(await errorCode(listMemories("B", "map/none", options))).toBe("not_found");
 });
 

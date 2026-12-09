@@ -15,6 +15,7 @@ export {
   readMemory,
   renderList,
   type DocumentEntry,
+  type LogEntry,
   type Memory,
   type MemoryEntry,
   type MemoryListing,
