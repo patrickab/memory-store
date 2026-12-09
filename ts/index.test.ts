@@ -9,22 +9,16 @@ test("the library entry loads", async () => {
 });
 
 const CONSUMER = `
-import { createMemoryStore, pluginLogs, renderMemoryStore, record, line, MemoryStoreError } from "memory-store";
+import { join } from "node:path";
+import { createMemoryStore, defaultRoot, Log, record, line, schema, withLock, writeAtomic, MemoryStoreError } from "memory-store";
 
 const note = record("note", { describe: "A note.", fields: { title: line() } });
-const plugin = {
-  name: "notes",
-  logs: { notes: { record: note, path: "run/notes", schemas: {} } },
-  render(logs) {
-    return { "NOTES.md": logs.notes.items.map((item) => item.title).join("\\n") + "\\n" };
-  },
-};
-
 await createMemoryStore("demo", ["run"]);
-const logs = await pluginLogs(plugin, "demo");
-await logs.notes.add({ title: "Hello from consumer" }, "consumer");
-const rendered = await renderMemoryStore("demo", process.argv[2], [plugin]);
-console.log(JSON.stringify({ rendered, isError: new MemoryStoreError("invalid", "x") instanceof Error }));
+const log = new Log(note, join(defaultRoot(), "demo", "run", "notes.jsonl"), { user: schema({ fields: [note.fields.title] }) });
+await log.add({ title: "Hello from consumer" }, "consumer");
+const rendered = await log.render("user");
+await withLock(join(process.argv[2], "out.lock"), "busy", 1000, () => writeAtomic(join(process.argv[2], "out.md"), rendered));
+console.log(JSON.stringify({ isError: new MemoryStoreError("invalid", "x") instanceof Error }));
 `;
 
 test("the bare specifier `memory-store` resolves through package.json exports in a spawned process", async () => {
@@ -46,8 +40,8 @@ test("the bare specifier `memory-store` resolves through package.json exports in
     const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
 
     expect(exitCode, stderr).toBe(0);
-    expect(JSON.parse(stdout)).toEqual({ rendered: { written: ["NOTES.md"], unchanged: [] }, isError: true });
-    expect(await readFile(join(outDir, "NOTES.md"), "utf8")).toContain("Hello from consumer");
+    expect(JSON.parse(stdout)).toEqual({ isError: true });
+    expect(await readFile(join(outDir, "out.md"), "utf8")).toContain("Hello from consumer");
     expect(existsSync(join(rootDir, "demo", "run", "notes.jsonl"))).toBe(true);
   } finally {
     await rm(tempDir, { recursive: true, force: true });

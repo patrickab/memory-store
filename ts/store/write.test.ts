@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lockFile, unlockFile } from "../lock.ts";
 import { MemoryStoreError } from "../util.ts";
-import { applyMemoryOps, createMemoryStore, type MemoryOpResult, moveMemoryStore } from "./write.ts";
+import { applyMemoryOps, createMemoryStore, type MemoryOpResult } from "./write.ts";
 
 let directory: string;
 let root: string;
@@ -154,46 +153,51 @@ describe("applyMemoryOps", () => {
     const memory = JSON.parse(text);
     expect(Object.keys(memory)).toEqual(["description", "facts"]);
     const [fact] = memory.facts;
-    expect(Object.keys(fact)).toEqual(["id", "text", "created", "updated", "retired", "superseded_by"]);
+    expect(Object.keys(fact)).toEqual(["id", "text", "created", "updated"]);
     expect(fact.id).toBe((result as { id: string }).id);
     expect(fact.id).toMatch(/^[0-9a-z]{3}$/);
     expect(fact.created).toBe(fact.updated);
     expect(fact.created).toHaveLength(20);
     expect(fact.created.endsWith("Z")).toBe(true);
-    expect(fact.retired).toBeNull();
-    expect(fact.superseded_by).toBeNull();
   });
 
-  test("update supersedes the old fact", async () => {
+  test("update keeps the id and replaces the text in place", async () => {
     await createMemoryStore("p", [], { root });
-    const old = await addId("p", "m", "JWT", "Auth");
-    const [first] = await applyMemoryOps("p", [{ op: "update", path: "m", id: old, text: "sessions" }], { root });
-    expect(first!.ok).toBe(true);
-    const newIdValue = (first as { id: string }).id;
-    expect(newIdValue).not.toBe(old);
+    const id = await addId("p", "m", "JWT", "Auth");
+    const { facts: [before] } = await readJson(join(root, "p/m.json"));
+    const results = await applyMemoryOps("p", [{ op: "update", path: "m", id, text: "sessions" }], { root });
+    expect(results).toEqual([{ ok: true, op: "update", path: "m", id }]);
     const { facts } = await readJson(join(root, "p/m.json"));
-    expect(facts[0].retired).toBeString();
-    expect(facts[0].superseded_by).toBe(newIdValue);
-    expect(facts[1]).toMatchObject({ id: newIdValue, text: "sessions", created: facts[0].created, retired: null });
-    const second = await applyMemoryOps("p", [{ op: "update", path: "m", id: old, text: "again" }], { root });
-    expect(errors(second)).toEqual(["retired"]);
+    expect(facts).toEqual([{ id, text: "sessions", created: before.created, updated: expect.any(String) }]);
   });
 
-  test("retire", async () => {
+  test("retire removes the fact; a memory left without facts is deleted", async () => {
     await createMemoryStore("p", [], { root });
+    const file = join(root, "p/m.json");
     const keep = await addId("p", "m", "keep", "M");
     const gone = await addId("p", "m", "gone");
     expect(await applyMemoryOps("p", [{ op: "retire", path: "m", id: gone }], { root }))
       .toEqual([{ ok: true, op: "retire", path: "m", id: gone }]);
     const results = await applyMemoryOps("p", [
       { op: "retire", path: "m", id: gone },
-      { op: "retire", path: "m", id: "zzz" },
       { op: "retire", path: "missing", id: keep },
     ], { root });
-    expect(errors(results)).toEqual(["retired", "not_found", "not_found"]);
-    const { facts } = await readJson(join(root, "p/m.json"));
-    expect(facts.map((fact: any) => [fact.id, Boolean(fact.retired)])).toEqual([[keep, false], [gone, true]]);
+    expect(errors(results)).toEqual(["not_found", "not_found"]);
+    expect((await readJson(file)).facts.map((fact: any) => fact.id)).toEqual([keep]);
     expect(await exists(join(root, "p/missing.json"))).toBe(false);
+    await applyMemoryOps("p", [{ op: "retire", path: "m", id: keep }], { root });
+    expect(await exists(file)).toBe(false);
+  });
+
+  test("retired facts of an old file are ignored and dropped on the next write", async () => {
+    await createMemoryStore("p", [], { root });
+    const file = join(root, "p/m.json");
+    const legacy = { created: null, updated: null, superseded_by: null };
+    const facts = [{ id: "old", text: "old", retired: "2024-01-01T00:00:00Z", ...legacy }, { id: "cur", text: "cur", retired: null, ...legacy }];
+    await writeFile(file, JSON.stringify({ description: "M", facts }));
+    expect(errors(await applyMemoryOps("p", [{ op: "update", path: "m", id: "old", text: "x" }], { root }))).toEqual(["not_found"]);
+    await applyMemoryOps("p", [{ op: "describe", path: "m", description: "N" }], { root });
+    expect((await readJson(file)).facts).toEqual([{ id: "cur", text: "cur", created: null, updated: null }]);
   });
 
   test("write_doc creates and replaces", async () => {
@@ -300,7 +304,7 @@ describe("applyMemoryOps", () => {
   test("ids grow to four characters past 2000 facts", async () => {
     await createMemoryStore("p", [], { root });
     const facts = Array.from({ length: 2001 }, (_, index) => ({
-      id: index.toString(36).padStart(3, "0"), text: "t", created: null, updated: null, retired: "2024-01-01T00:00:00Z", superseded_by: null,
+      id: index.toString(36).padStart(3, "0"), text: "t", created: null, updated: null,
     }));
     await writeFile(join(root, "p/big.json"), JSON.stringify({ description: "big", facts }, null, 2) + "\n");
     expect(await addId("p", "big", "new")).toHaveLength(4);
@@ -398,42 +402,5 @@ for (let index = 0; index < 25; index += 1) {
     const names = Array.from({ length: 8 }, (_, index) => `s${index}`);
     await Promise.all(names.map((name) => createMemoryStore(name, [], { root: freshRoot })));
     for (const name of names) expect((await stat(join(freshRoot, name, ".memory_store"))).isFile()).toBe(true);
-  });
-});
-
-describe("moveMemoryStore", () => {
-  test("moves a store and checks its target", async () => {
-    await createMemoryStore("old-name", ["map"], { root });
-    await addId("old-name", "map/x", "fact", "X");
-    await createMemoryStore("other", [], { root });
-    await moveMemoryStore("old-name", "group/new-name", { root });
-    expect(await exists(join(root, "old-name"))).toBe(false);
-    expect((await stat(join(root, "group/new-name/.memory_store"))).isFile()).toBe(true);
-    expect((await readJson(join(root, "group/new-name/map/x.json"))).facts[0].text).toBe("fact");
-    expect(await errorCode(moveMemoryStore("missing", "x", { root }))).toBe("memory_store_missing");
-    expect(await errorCode(moveMemoryStore("other", "group/new-name", { root }))).toBe("invalid_op");
-    expect(await errorCode(moveMemoryStore("other", "other/inner", { root }))).toBe("invalid_path");
-    expect(await errorCode(moveMemoryStore("other", "other", { root }))).toBe("invalid_path");
-    expect((await stat(join(root, "other/.memory_store"))).isFile()).toBe(true);
-  });
-
-  test("waits for a running writer", async () => {
-    await createMemoryStore("old", [], { root });
-    await addId("old", "m", "fact", "M");
-    const lock = join(root, ".locks/root.pidlock");
-    await lockFile(lock, "held by the test");
-    let move: Promise<void>;
-    try {
-      move = moveMemoryStore("old", "new", { root });
-      await Bun.sleep(100);
-      expect(await exists(join(root, "old"))).toBe(true);
-      expect(await exists(join(root, "new"))).toBe(false);
-    } finally {
-      await unlockFile(lock);
-    }
-    await move;
-    expect(await exists(join(root, "old"))).toBe(false);
-    expect((await readJson(join(root, "new/m.json"))).facts[0].text).toBe("fact");
-    expect(await errorCode(applyMemoryOps("old", [{ op: "add", path: "m", text: "x" }], { root }))).toBe("memory_store_missing");
   });
 });

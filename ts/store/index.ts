@@ -4,7 +4,6 @@ export type { MemoryFact } from "./memory.ts";
 export {
   applyMemoryOps,
   createMemoryStore,
-  moveMemoryStore,
   type CreatedMemoryStore,
   type MemoryOp,
   type MemoryOpResult,

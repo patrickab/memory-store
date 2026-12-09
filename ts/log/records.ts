@@ -1,13 +1,11 @@
 /**
  * Records: the owner's log primitive. A Log is an append-only `.jsonl` file of actions on items of one record; the
- * state is replayed from it (through a `<log>.state.json` cache) and every view, tool and prompt context is rendered
- * from that state through a Schema. A Role holds the logs one actor sees and generates its one tool over all of them
- * (`tool(name)`, e.g. the supervisor's and the planner's `brainstorm`).
- * Placeholders: a module registers its log (`registerLog`); `fillPlaceholders` fills `{{log.schema[.schema|.diff]}}`
- * in template text, and `logDiffs` answers the diffs a fill's watch asks for before each turn.
+ * state is replayed from it and every view and tool is rendered from that state through a Schema. A Role holds the logs
+ * one actor sees and generates its one tool over all of them (`tool(name)`, e.g. the supervisor's and the planner's
+ * `brainstorm`).
  * Consumes `ts/lock.ts` (`withLock`) and `ts/util.ts` (`jsonLines`, `ifMissing`, `writeAtomic`, `MemoryStoreError`).
  */
-import { appendFile, readFile, unwatchFile, watchFile } from "node:fs";
+import { appendFile, readFile } from "node:fs";
 import { promisify } from "node:util";
 import { withLock } from "../lock.ts";
 import { MemoryStoreError, ifMissing, jsonLines, writeAtomic } from "../util.ts";
@@ -15,7 +13,6 @@ import { MemoryStoreError, ifMissing, jsonLines, writeAtomic } from "../util.ts"
 const readText = promisify(readFile);
 const appendText = promisify(appendFile);
 const LOCK_WAIT_MS = 30_000;
-const WATCH_INTERVAL_MS = 100;
 
 type FieldKind = "line" | "text" | "number" | "priority" | "refs" | "choice" | "lines";
 type FieldOptions = { describe?: string; editable?: boolean; required?: boolean; nullable?: boolean; initial?: unknown };
@@ -122,15 +119,11 @@ export type Schema = {
   ops: SchemaOp[];
   render(items: Item[]): string;
   diff(actions: Action[]): string;
-  describe(): string;
 };
 
 type SchemaOptions = {
   fields: Field[];
   ops?: SchemaOp[];
-  render?: (items: Item[]) => string;
-  filter?: (item: Item) => boolean;
-  limit?: number;
 };
 
 /** What one audience sees and may edit. The owning record is known once a Log binds the schema. */
@@ -146,10 +139,8 @@ export function schema(options: SchemaOptions): Schema & { bind(owner: AnyRecord
   };
   const orderedForRender = (items: Item[]): Item[] => {
     const priorityField = visible.find((shown) => shown.kind === "priority");
-    const passing = items.filter(options.filter ?? (() => true));
     // Array sort is stable, so equal priorities keep add order.
-    const sorted = priorityField ? passing.toSorted((a, b) => (b[priorityField.name] as number) - (a[priorityField.name] as number)) : passing;
-    return sorted.slice(0, options.limit ?? sorted.length);
+    return priorityField ? items.toSorted((a, b) => (b[priorityField.name] as number) - (a[priorityField.name] as number)) : items;
   };
   const describeAction = (action: Action): string | undefined => {
     const visibleData = Object.entries(action.data ?? {}).filter(([fieldName]) => visible.some((shown) => shown.name === fieldName && shown.kind !== "priority"));
@@ -170,15 +161,10 @@ export function schema(options: SchemaOptions): Schema & { bind(owner: AnyRecord
       owner = record;
     },
     render(items) {
-      if (options.render) return options.render(items);
       return orderedForRender(items).map(renderItem).join("\n\n");
     },
     diff(actions) {
       return actions.map(describeAction).filter((entry) => entry !== undefined).join("\n");
-    },
-    describe() {
-      const fieldLines = visible.map((shown) => `- ${shown.name}${shown.describe ? `: ${shown.describe}` : ""}`);
-      return [owner?.describe ?? "", ...fieldLines].join("\n");
     },
   };
 }
@@ -211,8 +197,6 @@ const OP_NEEDS: Record<SchemaOp, string> = {
   list: "list: nothing",
 };
 
-type Cache = { seq: number; items: Item[] };
-
 const isRefusedWhenMissing = (defined: Field): boolean => !defined.nullable && (defined.required || defined.initial === undefined);
 
 const LOCAL_QUEUES = new Map<string, Promise<unknown>>();
@@ -224,7 +208,6 @@ export class Log<F extends Fields = Fields> {
   readonly file: string;
   private readonly schemas: Record<string, Schema>;
   private readonly lockPath: string;
-  private readonly cachePath: string;
 
   constructor(owner: RecordType<F>, file: string, schemas: Record<string, ReturnType<typeof schema>>) {
     if (!file.endsWith(".jsonl")) throw new MemoryStoreError("invalid", `log file ${file} must end in .jsonl`);
@@ -240,7 +223,6 @@ export class Log<F extends Fields = Fields> {
     this.file = file;
     this.schemas = schemas;
     this.lockPath = `${base}.lock`;
-    this.cachePath = `${base}.state.json`;
   }
 
   async add(data: Partial<Values<F>>, by: string, reason?: string): Promise<Item<F>> {
@@ -255,7 +237,7 @@ export class Log<F extends Fields = Fields> {
     checkKnown(this.record.fields, changes as Record<string, unknown>);
     await this.locked(async () => {
       const actions = await this.readActions();
-      const item = replay({ seq: 0, items: [] }, actions).items.find((live) => live.id === id);
+      const item = replay(actions).find((live) => live.id === id);
       if (!item) throw new MemoryStoreError("not_found", `no item ${id} in ${this.file}`);
       if (item.seq > based_on_seq) throw new StaleEdit(id, actions.filter((action) => action.id === id && action.seq > based_on_seq));
       await this.appendLocked(actions, (seq) => ({ op: "edit", id, based_on_seq, data: changes as Record<string, unknown>, seq, by, reason }));
@@ -266,7 +248,7 @@ export class Log<F extends Fields = Fields> {
   async remove(id: string, by: string, reason?: string): Promise<void> {
     await this.locked(async () => {
       const actions = await this.readActions();
-      if (!replay({ seq: 0, items: [] }, actions).items.some((live) => live.id === id)) throw new MemoryStoreError("not_found", `no item ${id} in ${this.file}`);
+      if (!replay(actions).some((live) => live.id === id)) throw new MemoryStoreError("not_found", `no item ${id} in ${this.file}`);
       await this.appendLocked(actions, (seq) => ({ op: "remove", id, seq, by, reason }));
     });
   }
@@ -280,7 +262,6 @@ export class Log<F extends Fields = Fields> {
       const purgeLine: Action = { seq: lastSeq(actions) + 1, at: new Date().toISOString(), by, op: "purge", id, reason };
       const remaining = [...kept, purgeLine];
       await writeAtomic(this.file, remaining.map((action) => `${JSON.stringify(action)}\n`).join(""));
-      await writeAtomic(this.cachePath, JSON.stringify(replay({ seq: 0, items: [] }, remaining)));
     });
   }
 
@@ -290,11 +271,7 @@ export class Log<F extends Fields = Fields> {
   }
 
   async state(): Promise<Item<F>[]> {
-    const cache = await this.loadCache();
-    const newer = (await this.readActions()).filter((action) => action.seq > cache.seq);
-    const current = replay(cache, newer);
-    if (newer.length > 0) await this.writeBackCache(current);
-    return current.items as Item<F>[];
+    return replay(await this.readActions()) as Item<F>[];
   }
 
   async get(id: string): Promise<Item<F> | undefined> {
@@ -313,34 +290,12 @@ export class Log<F extends Fields = Fields> {
     return lastSeq(await this.readActions());
   }
 
-  hasSchema(schemaName: string): boolean {
-    return schemaName in this.schemas;
-  }
-
   async render(schemaName: string): Promise<string> {
     return this.schema(schemaName).render(await this.state());
   }
 
   async diff(schemaName: string, seq: number): Promise<string> {
     return this.schema(schemaName).diff(await this.since(seq));
-  }
-
-  describe(schemaName: string): string {
-    return this.schema(schemaName).describe();
-  }
-
-  /** Calls `callback` with the new actions whenever the file grows; returns the function that stops watching. */
-  watch(callback: (actions: Action[]) => void): () => void {
-    let seen = this.since(0).then(lastSeq);
-    const onChange = (): void => {
-      seen = seen.then(async (seenSeq) => {
-        const actions = await this.since(seenSeq);
-        if (actions.length > 0) callback(actions);
-        return Math.max(seenSeq, lastSeq(actions));
-      });
-    };
-    watchFile(this.file, { interval: WATCH_INTERVAL_MS }, onChange);
-    return () => unwatchFile(this.file, onChange);
   }
 
   /** Runs one write op as a generated tool takes it; answers the item after add and edit, null after remove and purge. */
@@ -408,18 +363,6 @@ export class Log<F extends Fields = Fields> {
     return jsonLines<Action>(await ifMissing(readText(this.file, "utf8"), ""));
   }
 
-  private async loadCache(): Promise<Cache> {
-    const cacheText = await ifMissing(readText(this.cachePath, "utf8"), "");
-    return cacheText ? (JSON.parse(cacheText) as Cache) : { seq: 0, items: [] };
-  }
-
-  /** Only over an older cache: a read that started before a purge must not write the purged item back. */
-  private async writeBackCache(current: Cache): Promise<void> {
-    await this.locked(async () => {
-      if ((await this.loadCache()).seq < current.seq) await writeAtomic(this.cachePath, JSON.stringify(current));
-    });
-  }
-
   private async append(build: (seq: number, nextId: number) => Omit<Action, "at">): Promise<Action> {
     return this.locked(async () => this.appendLocked(await this.readActions(), build));
   }
@@ -438,9 +381,9 @@ export class Log<F extends Fields = Fields> {
 
 const lastSeq = (actions: Action[]): number => actions.at(-1)?.seq ?? 0;
 
-/** The state after `actions`, applied in order over `cache`. */
-function replay(cache: Cache, actions: Action[]): Cache {
-  const items = new Map(cache.items.map((item) => [item.id, item]));
+/** The live items after applying `actions` in order. */
+function replay(actions: Action[]): Item[] {
+  const items = new Map<string, Item>();
   for (const action of actions) {
     const stamp = { seq: action.seq, at: action.at, by: action.by };
     const id = action.id as string;
@@ -449,7 +392,7 @@ function replay(cache: Cache, actions: Action[]): Cache {
     if (action.op === "edit" && existing) items.set(id, { ...existing, ...action.data, ...stamp });
     if (action.op === "remove" || action.op === "purge") items.delete(id);
   }
-  return { seq: Math.max(cache.seq, lastSeq(actions)), items: [...items.values()] };
+  return [...items.values()];
 }
 
 export class Role {
@@ -531,66 +474,4 @@ export class Role {
 async function diffSince(log: Log, schemaName: string, seenSeq: number): Promise<{ diff: string; toSeq: number }> {
   const actions = await log.since(seenSeq);
   return { diff: log.schema(schemaName).diff(actions), toSeq: Math.max(seenSeq, lastSeq(actions)) };
-}
-
-const registeredLogs = new Map<string, (repo: string) => Log>();
-
-/** Makes `owner`'s log reachable as `{{<owner.name>.<schema>}}`; each module registers its own logs at load. */
-export function registerLog(owner: RecordType, logOf: (repo: string) => Log): void {
-  if (registeredLogs.has(owner.name)) throw new MemoryStoreError("invalid", `log ${owner.name} is registered twice`);
-  registeredLogs.set(owner.name, logOf);
-}
-
-/** What a filled text asks of later turns: the diffs to inject, and per log the seq its render showed. */
-export type DiffWatch = { repo: string; diffs: { log: string; schema: string }[]; seen: Record<string, number> };
-
-const PLACEHOLDER = /\{\{([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\}\}/g;
-type Placeholder = { written: string; log: Log; logName: string; schema: string; form: "render" | "schema" | "diff" };
-
-function parsePlaceholder(written: string, path: string, repo: string): Placeholder {
-  const [logName, schemaName, suffix, ...rest] = path.split(".");
-  const isWellFormed = rest.length === 0 && (suffix === undefined || suffix === "schema" || suffix === "diff");
-  if (!isWellFormed) throw new MemoryStoreError("invalid", `malformed placeholder ${written}: expected {{log.schema}}, {{log.schema.schema}} or {{log.schema.diff}}`);
-  const logOf = registeredLogs.get(logName);
-  if (!logOf) throw new MemoryStoreError("invalid", `placeholder ${written}: no log ${logName} is registered`);
-  const log = logOf(repo);
-  if (!log.hasSchema(schemaName)) throw new MemoryStoreError("invalid", `placeholder ${written}: log ${logName} has no schema ${schemaName}`);
-  return { written, log, logName, schema: schemaName, form: suffix === "schema" || suffix === "diff" ? suffix : "render" };
-}
-
-/** Fills every placeholder of `template`, or throws on the first invalid one before filling anything. */
-export async function fillPlaceholders(template: string, repo: string): Promise<{ text: string; watch: DiffWatch }> {
-  const placeholders = [...template.matchAll(PLACEHOLDER)].map((match) => parsePlaceholder(match[0], match[1], repo));
-  const watch: DiffWatch = { repo, diffs: [], seen: {} };
-  const fills = new Map<string, string>();
-  for (const placeholder of placeholders) {
-    const { log, logName, schema: schemaName } = placeholder;
-    if (placeholder.form === "schema") fills.set(placeholder.written, log.describe(schemaName));
-    if (placeholder.form === "diff") {
-      fills.set(placeholder.written, "");
-      const isWatched = watch.diffs.some((entry) => entry.log === logName && entry.schema === schemaName);
-      if (!isWatched) watch.diffs.push({ log: logName, schema: schemaName });
-    }
-    if (placeholder.form === "render") {
-      // The seq is read before the render: a change landing meanwhile is shown again by the next diff, never lost.
-      watch.seen[logName] = await log.lastSeq();
-      fills.set(placeholder.written, await log.render(schemaName));
-    }
-  }
-  return { text: template.replace(PLACEHOLDER, (written) => fills.get(written) ?? written), watch };
-}
-
-/** Per watched log the diff since the later of `seenBefore` and the fill's render. */
-export async function logDiffs(watch: DiffWatch, seenBefore: Readonly<Record<string, number>>): Promise<{ text: string; logs: Record<string, { from_seq: number; to_seq: number }> }> {
-  const logs: Record<string, { from_seq: number; to_seq: number }> = {};
-  const parts: string[] = [];
-  for (const { log: logName, schema: schemaName } of watch.diffs) {
-    const logOf = registeredLogs.get(logName);
-    if (!logOf) throw new MemoryStoreError("invalid", `no log ${logName} is registered`);
-    const fromSeq = Math.max(seenBefore[logName] ?? 0, watch.seen[logName] ?? 0);
-    const { diff, toSeq } = await diffSince(logOf(watch.repo), schemaName, fromSeq);
-    logs[logName] = { from_seq: fromSeq, to_seq: Math.max(toSeq, logs[logName]?.to_seq ?? toSeq) };
-    if (diff) parts.push(`# ${logName}\n${diff}`);
-  }
-  return { text: parts.join("\n\n"), logs };
 }

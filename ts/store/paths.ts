@@ -26,23 +26,21 @@ export function resolveRoot(root: string | undefined): string {
   return root !== undefined ? expandHome(root) : defaultRoot();
 }
 
-/** Python repr() of a value in an error message, strings in single quotes. */
-function repr(value: unknown): string {
-  if (typeof value === "string") return `'${value}'`;
-  if (value === null || value === undefined) return "None";
-  return String(value);
+/** A value as an error message shows it: JSON, `undefined` when absent. */
+export function shown(value: unknown): string {
+  return JSON.stringify(value) ?? "undefined";
 }
 
 /** Split a relative `/` path into validated segments; leading-dot segments cannot be addressed. */
 export function splitPath(path: unknown): string[] {
   if (typeof path !== "string" || !path) {
-    throw new MemoryStoreError("invalid_path", `path must be a non-empty string: ${repr(path)}`);
+    throw new MemoryStoreError("invalid_path", `path must be a non-empty string: ${shown(path)}`);
   }
   if (path.startsWith("/")) throw new MemoryStoreError("invalid_path", `absolute paths are not allowed: ${path}`);
   const segments = path.split("/");
   for (const segment of segments) {
     if (!SEGMENT.test(segment) || segment.startsWith(".")) {
-      throw new MemoryStoreError("invalid_path", `invalid segment ${repr(segment)} in ${path}`);
+      throw new MemoryStoreError("invalid_path", `invalid segment ${shown(segment)} in ${path}`);
     }
   }
   return segments;
@@ -65,7 +63,7 @@ function isAbsentError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-/** Python's non-strict Path.resolve(): symlinks resolved for the existing part, the rest appended as written. */
+/** A non-strict resolve: symlinks resolved for the existing part, the rest appended as written. */
 async function resolveLoosely(path: string): Promise<string> {
   const absolute = resolve(path);
   try {

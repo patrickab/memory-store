@@ -13,7 +13,7 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-const PYTHON_DUMP = `{
+const STORED_DUMP = `{
   "description": "Auth",
   "facts": [
     {
@@ -21,8 +21,6 @@ const PYTHON_DUMP = `{
       "text": "Ä — 😀 \\"q\\"",
       "created": null,
       "updated": "2026-01-02T03:04:05Z",
-      "retired": null,
-      "superseded_by": null,
       "alpha": null,
       "note": "n"
     }
@@ -45,10 +43,10 @@ async function expectCorrupt(promise: Promise<unknown>): Promise<void> {
   expect((error as MemoryStoreError).code).toBe("corrupt");
 }
 
-test("dumpMemory writes Python's key order and text without mutating", () => {
+test("dumpMemory writes the stored key order and text without mutating", () => {
   const memory = unorderedMemory();
   const empty: MemoryFile = { facts: [] };
-  expect(dumpMemory(memory)).toBe(PYTHON_DUMP);
+  expect(dumpMemory(memory)).toBe(STORED_DUMP);
   expect(dumpMemory(empty)).toBe('{\n  "description": "",\n  "facts": []\n}\n');
   expect(memory).toEqual(unorderedMemory());
   expect(Object.keys(memory)).toEqual(["zeta", "facts", "description"]);
@@ -56,13 +54,13 @@ test("dumpMemory writes Python's key order and text without mutating", () => {
   expect(empty).toEqual({ facts: [] });
 });
 
-test("loadMemory round-trips a Python file and returns null when missing", async () => {
+test("loadMemory round-trips a stored file and returns null when missing", async () => {
   const file = join(directory, "m.json");
-  await writeFile(file, PYTHON_DUMP);
+  await writeFile(file, STORED_DUMP);
   const plainFile = join(directory, "plain");
   await writeFile(plainFile, "x");
   const memory = await loadMemory(file);
-  expect(dumpMemory(memory!)).toBe(PYTHON_DUMP);
+  expect(dumpMemory(memory!)).toBe(STORED_DUMP);
   expect(await loadMemory(join(directory, "absent.json"))).toBeNull();
   expect(await loadMemory(directory)).toBeNull();
   expect(await loadMemory(join(plainFile, "below.json"))).toBeNull();

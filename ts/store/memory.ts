@@ -1,4 +1,4 @@
-/** The memory file as the Python store reads and writes it.
+/** The memory file on disk.
  *
  * Provides strict reading, the stable dump, active facts, ids and timestamps; knows nothing of stores, roots or locks.
  */
@@ -9,7 +9,9 @@ import { MemoryStoreError } from "../util.ts";
 
 const ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 const SHORT_ID_MAX_FACTS = 2000;
-export const FACT_KEYS = ["id", "text", "created", "updated", "retired", "superseded_by"] as const;
+export const FACT_KEYS = ["id", "text", "created", "updated"] as const;
+/** Keys of files written before retire deleted facts; dropped on the next write. */
+const LEGACY_FACT_KEYS: readonly string[] = ["retired", "superseded_by"];
 const MISSING_FILE_CODES = new Set(["ENOENT", "EISDIR", "ENOTDIR"]);
 
 export interface MemoryFact {
@@ -17,8 +19,8 @@ export interface MemoryFact {
   text: string;
   created?: string | null;
   updated?: string | null;
+  /** Set only in files written before retire deleted facts: such a fact is ignored. */
   retired?: string | null;
-  superseded_by?: string | null;
   [extra: string]: unknown;
 }
 
@@ -79,7 +81,7 @@ export async function loadMemory(file: string): Promise<MemoryFile | null> {
   const facts = isPlainObject(data) ? data.facts : undefined;
   const description = isPlainObject(data) ? ("description" in data ? data.description : "") : undefined;
   if (!Array.isArray(facts) || typeof description !== "string") {
-    throw new MemoryStoreError("corrupt", `${name}: expected {'description': str, 'facts': list}`);
+    throw new MemoryStoreError("corrupt", `${name}: expected an object with a string description and a facts list`);
   }
   const seen = new Set<string>();
   for (const fact of facts) {
@@ -126,11 +128,19 @@ export function activeFacts(memory: MemoryFile): MemoryFact[] {
   });
 }
 
+/** `memory` with only its live facts, without the legacy keys: the form a write leaves. */
+export function withoutRetired(memory: MemoryFile): MemoryFile {
+  const liveFacts = memory.facts.filter((fact) => !fact.retired);
+  const isCurrentKey = ([key]: [string, unknown]): boolean => !LEGACY_FACT_KEYS.includes(key);
+  const facts = liveFacts.map((fact) => Object.fromEntries(Object.entries(fact).filter(isCurrentKey)) as MemoryFact);
+  return { ...memory, facts };
+}
+
 function randomAlphabetId(length: number): string {
   return Array.from({ length }, () => ID_ALPHABET[randomInt(ID_ALPHABET.length)]).join("");
 }
 
-/** A fresh id, unique against `facts` (retired included); `randomId(length)` draws one candidate. */
+/** A fresh id, unique against `facts`; `randomId(length)` draws one candidate. */
 export function newId(facts: readonly { id: string }[], randomId: (length: number) => string = randomAlphabetId): string {
   const taken = new Set(facts.map((fact) => fact.id));
   let length = facts.length <= SHORT_ID_MAX_FACTS ? 3 : 4;

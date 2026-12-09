@@ -2,9 +2,9 @@
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-/** Store codes (Python MemoryStoreError), log codes (the factory's FactoryError) and the codes of both. */
+/** Store codes, log codes and the codes of both. */
 export type ErrorCode =
-  | "invalid_path" | "memory_store_missing" | "undeclared_directory" | "corrupt" | "invalid_op" | "retired"
+  | "invalid_path" | "memory_store_missing" | "undeclared_directory" | "corrupt" | "invalid_op"
   | "invalid" | "refused" | "failed"
   | "not_found" | "busy";
 

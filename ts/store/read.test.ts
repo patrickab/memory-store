@@ -10,7 +10,6 @@ import {
   listMemories,
   type MemoryListing,
   type MemoryOpResult,
-  moveMemoryStore,
   readMemories,
   readMemory,
   renderList,
@@ -213,12 +212,7 @@ test("corrupt memories in readMemory, readMemories and listMemories", async () =
   }
 });
 
-test("reads after a move and below a document file", async () => {
-  await createMemoryStore("old-name", ["map"], options);
-  await add("old-name", "map/x", "fact");
-  await moveMemoryStore("old-name", "group/new-name", options);
-  expect((await readMemory("group/new-name", "map/x", options)).facts.map((f) => f.text)).toEqual(["fact"]);
-  expect(await errorCode(readMemory("old-name", "map/x", options))).toBe("memory_store_missing");
+test("reads below a document file", async () => {
   await createMemoryStore("p", ["map"], options);
   await applyMemoryOps("p", [{ op: "write_doc", path: "map/a.md", text: "doc" }], options);
   const text = await readMemories("p", ["map/a.md/x", "map/a.md/y.md"], options);
@@ -245,6 +239,6 @@ test("symlinks out of the root are invalid_path", async () => {
 test("ts/store/index.ts exports exactly the store API values", () => {
   expect(Object.keys(store).sort()).toEqual([
     "applyMemoryOps", "createMemoryStore", "defaultRoot", "listMemories",
-    "moveMemoryStore", "readMemories", "readMemory", "renderList",
+    "readMemories", "readMemory", "renderList",
   ]);
 });

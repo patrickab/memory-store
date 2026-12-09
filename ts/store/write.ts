@@ -1,12 +1,12 @@
-/** The mutating store operations: create, apply ops, move.
+/** The mutating store operations: create and apply ops.
  *
  * Every operation runs under the one pid lock of its root (`<root>/.locks/root.pidlock`); there are no per-file locks.
  */
-import { chmod, mkdir, rename, stat } from "node:fs/promises";
+import { chmod, mkdir, rm, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { withLock } from "../lock.ts";
 import { type ErrorCode, MemoryStoreError, writeAtomic } from "../util.ts";
-import { dumpJson, dumpMemory, FACT_KEYS, loadMemory, type MemoryFact, type MemoryFile, newId, timestamp } from "./memory.ts";
+import { dumpJson, dumpMemory, loadMemory, type MemoryFact, type MemoryFile, newId, timestamp, withoutRetired } from "./memory.ts";
 import {
   checkWritable,
   insideRoot,
@@ -15,6 +15,7 @@ import {
   MARKER,
   readDirectories,
   resolveRoot,
+  shown,
   type StoreOptions,
   splitPath,
   storeDir,
@@ -138,7 +139,7 @@ async function createDeclaredDirectory(store: string, directory: string): Promis
   }
 }
 
-/** The op's value at `key`; invalid_op when present and no string. (_optional_str) */
+/** The op's value at `key`; invalid_op when present and no string. */
 function optionalString(op: Record<string, unknown>, key: string): string | undefined {
   const value = op[key];
   if (value !== undefined && value !== null && typeof value !== "string") {
@@ -155,13 +156,12 @@ function isOpName(name: unknown): name is ValidOp["op"] {
   return typeof name === "string" && (OPS as readonly string[]).includes(name);
 }
 
-/** Validates one op and returns the file it writes. (_op_target) */
+/** Validates one op and returns the file it writes. */
 async function opTarget(root: string, store: string, op: unknown): Promise<string> {
   if (!isPlainObject(op)) throw new MemoryStoreError("invalid_op", "an op must be an object");
   const name = op.op;
   if (!isOpName(name)) {
-    const shownName = typeof name === "string" ? `'${name}'` : String(name ?? "None");
-    throw new MemoryStoreError("invalid_op", `unknown op ${shownName}; expected one of ${OPS.join(", ")}`);
+    throw new MemoryStoreError("invalid_op", `unknown op ${shown(name)}; expected one of ${OPS.join(", ")}`);
   }
   const segments = splitPath(op.path);
   const path = op.path as string;
@@ -185,12 +185,11 @@ async function opTarget(root: string, store: string, op: unknown): Promise<strin
   return insideRoot(root, targetFile(store, segments));
 }
 
-function newFact(id: string, text: string, created: string, now: string): MemoryFact {
-  const empty = Object.fromEntries(FACT_KEYS.map((key) => [key, null]));
-  return { ...empty, id, text, created, updated: now };
+function newFact(id: string, text: string, now: string): MemoryFact {
+  return { id, text, created: now, updated: now };
 }
 
-/** Applies add/update/retire/describe to `memory` (null when missing); returns the memory and the result's id. (_apply_fact_op) */
+/** Applies add/update/retire/describe to `memory` (null when missing); returns the memory and the result's id. */
 function applyFactOp(memory: MemoryFile | null, op: ValidOp, now: string): { memory: MemoryFile; id?: string } {
   const { op: name, path, description } = op;
   if (memory === null) {
@@ -202,40 +201,40 @@ function applyFactOp(memory: MemoryFile | null, op: ValidOp, now: string): { mem
   let id: string | undefined;
   if (name === "add") {
     id = newId(facts);
-    facts.push(newFact(id, op.text as string, now, now));
+    facts.push(newFact(id, op.text as string, now));
   } else if (name !== "describe") {
-    const fact = facts.find((candidate) => candidate.id === op.id);
-    if (fact === undefined) throw new MemoryStoreError("not_found", `no fact ${op.id} in ${path}`);
-    if (fact.retired) throw new MemoryStoreError("retired", `fact ${op.id} in ${path} is retired`);
+    const position = facts.findIndex((candidate) => candidate.id === op.id);
+    if (position === -1) throw new MemoryStoreError("not_found", `no fact ${op.id} in ${path}`);
+    const fact = facts[position]!;
     id = fact.id;
-    if (name === "update") {
-      id = newId(facts);
-      facts.push(newFact(id, op.text as string, fact.created || now, now));
-      fact.superseded_by = id;
-    }
-    fact.retired = now;
+    if (name === "update") Object.assign(fact, { text: op.text, updated: now });
+    if (name === "retire") facts.splice(position, 1);
   }
   if (description) memory.description = description;
   return { memory, id };
 }
 
-/** The failure result of `op`; op and path are its raw values, null when absent or `op` is no object. (_failure) */
+/** The failure result of `op`; op and path are its raw values, null when absent or `op` is no object. */
 function failure(op: unknown, error: MemoryStoreError): MemoryOpResult {
   const fields = isPlainObject(op) ? op : {};
   return { ok: false, op: fields.op ?? null, path: fields.path ?? null, error: error.code, message: error.message };
 }
 
-/** Applies the ops of one file, fills `results`; returns the new file text or null when nothing changed. (_apply_to_file) */
-async function applyToFile(file: string, fileOps: ValidOp[], results: MemoryOpResult[], indexes: number[]): Promise<string | null> {
+/** What one file's ops leave: its new text, its deletion (a memory left without facts), or null when unchanged. */
+type FileOutcome = { text: string } | "delete" | null;
+
+/** Applies the ops of one file and fills `results`. */
+async function applyToFile(file: string, fileOps: ValidOp[], results: MemoryOpResult[], indexes: number[]): Promise<FileOutcome> {
   if (isDocument(file)) {
     fileOps.forEach((op, position) => {
       results[indexes[position]!] = { ok: true, op: "write_doc", path: op.path };
     });
-    return fileOps.at(-1)!.text as string;
+    return { text: fileOps.at(-1)!.text as string };
   }
   let memory: MemoryFile | null;
   try {
-    memory = await loadMemory(file);
+    const loaded = await loadMemory(file);
+    memory = loaded && withoutRetired(loaded);
   } catch (error) {
     if (!(error instanceof MemoryStoreError)) throw error;
     fileOps.forEach((op, position) => {
@@ -259,10 +258,11 @@ async function applyToFile(file: string, fileOps: ValidOp[], results: MemoryOpRe
       results[index] = failure(op, error);
     }
   });
-  return isChanged && memory !== null ? dumpMemory(memory) : null;
+  if (!isChanged || memory === null) return null;
+  return memory.facts.length === 0 ? "delete" : { text: dumpMemory(memory) };
 }
 
-/** One result per op, in the order of `ops`; `ops` is unvalidated input. (apply_memory_ops) */
+/** One result per op, in the order of `ops`; `ops` is unvalidated input. */
 export async function applyMemoryOps(
   memoryStore: string,
   ops: readonly unknown[],
@@ -289,10 +289,14 @@ async function applyLocked(root: string, store: string, ops: readonly unknown[])
   for (const [file, indexes] of indexesByFile) {
     const fileOps = indexes.map((index) => ops[index] as ValidOp);
     try {
-      const text = await applyToFile(file, fileOps, results, indexes);
-      if (text === null) continue;
+      const outcome = await applyToFile(file, fileOps, results, indexes);
+      if (outcome === null) continue;
+      if (outcome === "delete") {
+        await rm(file, { force: true });
+        continue;
+      }
       await mkdir(dirname(file), { recursive: true, mode: DIRECTORY_MODE });
-      await writeAtomic(file, text, FILE_MODE);
+      await writeAtomic(file, outcome.text, FILE_MODE);
     } catch (error) {
       if (!isFileSystemError(error)) throw error;
       const fileError = new MemoryStoreError("invalid_path", `${relative(store, file)}: ${error.message}`);
@@ -300,30 +304,4 @@ async function applyLocked(root: string, store: string, ops: readonly unknown[])
     }
   }
   return results;
-}
-
-/** Moves the memory_store `from` to `to` under the root. (move_memory_store) */
-export async function moveMemoryStore(from: string, to: string, options: StoreOptions = {}): Promise<void> {
-  const root = resolveRoot(options.root);
-  await storeDir(root, from); // memory_store_missing before the root lock creates .locks
-  await withRootLock(root, () => moveLocked(root, from, to));
-}
-
-async function moveLocked(root: string, from: string, to: string): Promise<void> {
-  const source = await storeDir(root, from);
-  const fromSegments = splitPath(from);
-  const toSegments = splitPath(to);
-  const isIntoItself = fromSegments.every((segment, position) => toSegments[position] === segment);
-  if (isIntoItself) throw new MemoryStoreError("invalid_path", `cannot move ${from} into itself (${to})`);
-  const target = await insideRoot(root, join(root, ...toSegments));
-  if (await exists(target)) throw new MemoryStoreError("invalid_op", `${to} already exists`);
-  try {
-    await mkdir(dirname(target), { recursive: true, mode: DIRECTORY_MODE });
-  } catch (error) {
-    if (hasErrorCode(error, "EEXIST", "ENOTDIR")) {
-      throw new MemoryStoreError("invalid_path", `${to} collides with an existing file`);
-    }
-    throw error;
-  }
-  await rename(source, target);
 }

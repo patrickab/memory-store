@@ -41,7 +41,7 @@ function baseName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-/** Memory_stores below `folder`, depth-first, not descending into memory_stores. (_find_memory_stores) */
+/** Memory_stores below `folder`, depth-first, not descending into memory_stores. */
 async function findMemoryStores(root: string, folder: string, skip: readonly string[] = []): Promise<string[]> {
   const found: string[] = [];
   for (const child of await sortedChildren(folder)) {
@@ -53,7 +53,6 @@ async function findMemoryStores(root: string, folder: string, skip: readonly str
   return found;
 }
 
-/** (_memory_entry) */
 async function memoryEntry(store: string, file: string): Promise<MemoryEntry> {
   const path = posixRelative(store, file).slice(0, -".json".length);
   let memory: MemoryFile;
@@ -76,7 +75,6 @@ function emptyListing(): MemoryListing {
   return { memoryStores: [], directories: [], memories: [], documents: [] };
 }
 
-/** (list_memories) */
 export async function listMemories(memoryStore = "", path = "", options: StoreOptions = {}): Promise<MemoryListing> {
   const root = resolveRoot(options.root);
   const listing = emptyListing();
@@ -119,7 +117,6 @@ export async function listMemories(memoryStore = "", path = "", options: StoreOp
   return listing;
 }
 
-/** (render_list) */
 export function renderList(listing: MemoryListing): string {
   const lines: string[] = [];
   if (listing.memoryStores.length) lines.push("memory_stores: " + listing.memoryStores.join(", "));
@@ -144,7 +141,6 @@ export function renderList(listing: MemoryListing): string {
   return lines.length ? lines.join("\n") + "\n" : "(empty)\n";
 }
 
-/** (_read_existing_memory) */
 async function readExistingMemory(root: string, store: string, path: unknown): Promise<MemoryFile> {
   const segments = splitPath(path);
   if (isDocument(path as string)) {
@@ -155,7 +151,6 @@ async function readExistingMemory(root: string, store: string, path: unknown): P
   return memory;
 }
 
-/** (read_memory) */
 export async function readMemory(memoryStore: string, path: string, options: StoreOptions = {}): Promise<Memory> {
   const root = resolveRoot(options.root);
   const memory = await readExistingMemory(root, await storeDir(root, memoryStore), path);
@@ -192,7 +187,6 @@ async function readSection(root: string, store: string, path: string, withIds: b
   }
 }
 
-/** (read_memories) */
 export async function readMemories(
   memoryStore: string,
   paths: readonly string[],

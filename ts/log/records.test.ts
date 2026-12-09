@@ -2,8 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Log, Role, fillPlaceholders, logDiffs, registerLog, StaleEdit, choice, line, lines as linesField, number, priority, record, schema, text, type Action } from "./index.ts";
-import { MemoryStoreError } from "../util.ts";
+import { Log, Role, StaleEdit, choice, line, lines as linesField, number, priority, record, schema, text, type Action } from "./index.ts";
 
 const idea = record("idea", {
   describe: "An idea to build.",
@@ -22,13 +21,12 @@ const newLog = (): Log<typeof idea.fields> => new Log(idea, file, { user: schema
 const lines = async (): Promise<Action[]> => (await readFile(file, "utf8")).trim().split("\n").map((entry) => JSON.parse(entry) as Action);
 const cachePath = (): string => join(dir, "ideas.state.json");
 
-test("a fresh Log replays add, edit and remove without the state cache", async () => {
+test("a fresh Log replays add, edit and remove from the .jsonl", async () => {
   const log = newLog();
   const first = await log.add({ title: "a", size: 1 }, "user");
   const second = await log.add({ title: "b", size: 1 }, "user");
   const edited = await log.edit(first.id, { body: "new" }, "planner", first.seq);
   await log.remove(second.id, "user");
-  await rm(cachePath(), { force: true });
   const state = await newLog().state();
   expect(state.map((item) => [item.id, item.body, item.seq, item.by])).toEqual([[first.id, "new", edited.seq, "planner"]]);
 });
@@ -59,14 +57,11 @@ test("remove keeps the item's lines, purge leaves no data of the item", async ()
   const removed = await log.add({ title: "kept-history", size: 1 }, "user");
   const purged = await log.add({ title: "secret-title", size: 1 }, "user");
   await log.edit(purged.id, { body: "secret-body" }, "user", purged.seq);
-  await log.state();
   await log.remove(removed.id, "user");
   await log.purge(purged.id, "user");
-  await log.state();
   const fileText = await readFile(file, "utf8");
-  const cacheText = await readFile(cachePath(), "utf8");
   expect(fileText).toContain("kept-history");
-  expect(fileText + cacheText).not.toMatch(/secret/);
+  expect(fileText).not.toMatch(/secret/);
   expect((await lines()).filter((action) => action.id === purged.id)).toEqual([{ seq: expect.any(Number), at: expect.any(String), by: "user", op: "purge", id: purged.id }]);
   const before = await lines();
   const next = await log.add({ title: "c", size: 1 }, "user");
@@ -74,18 +69,15 @@ test("remove keeps the item's lines, purge leaves no data of the item", async ()
   expect(Number(next.id.split("-")[1])).toBeGreaterThan(Number(purged.id.split("-")[1]));
 });
 
-test("a read applies only the lines after the cache's seq", async () => {
+test("a leftover .state.json is ignored and none is written", async () => {
   const log = newLog();
   const item = await log.add({ title: "a", size: 1 }, "user");
-  await log.state();
-  const cache = JSON.parse(await readFile(cachePath(), "utf8"));
-  cache.items[0].title = "altered";
-  await writeFile(cachePath(), JSON.stringify(cache));
+  await writeFile(cachePath(), JSON.stringify({ seq: 1, items: [{ ...item, title: "altered" }] }));
   await newLog().add({ title: "b", size: 1 }, "user");
-  const state = await log.state();
-  expect(state.map((entry) => entry.title)).toEqual(["altered", "b"]);
-  expect(state[0].id).toBe(item.id);
-  expect(JSON.parse(await readFile(cachePath(), "utf8")).seq).toBe((await lines()).at(-1)?.seq);
+  expect((await log.state()).map((entry) => entry.title)).toEqual(["a", "b"]);
+  await rm(cachePath());
+  await log.state();
+  expect(await Bun.file(cachePath()).exists()).toBe(false);
 });
 
 test("a torn last line is skipped and the next add starts a new line", async () => {
@@ -131,7 +123,6 @@ test("lines() and nullable fields take their defaults, store valid values and re
       continue;
     }
     const added = await log.add(data as never, "user");
-    await rm(cachePath(), { force: true });
     expect(await newTaggedLog().get(added.id)).toMatchObject(expected);
   }
   const edited = await log.add({ size: 1 }, "user");
@@ -214,45 +205,4 @@ test("every write op stores its reason on its line; a non-string reason writes n
   const refused = await call({ op: "edit", id: unreasoned.id, based_on_seq: unreasoned.seq, data: { body: "y" }, reason: 7 });
   expect(refused.isError).toBe(true);
   expect(await log.since(0)).toEqual(before);
-});
-
-const placeholderRecord = record("placeholder-test", { describe: "A note.", fields: { title: line({ describe: "short name" }) } });
-let placeholderFile = "";
-registerLog(placeholderRecord, () => new Log(placeholderRecord, placeholderFile, { user: schema({ fields: [placeholderRecord.fields.title] }) }));
-const placeholderLog = (): Log => {
-  placeholderFile = join(dir, "placeholder.jsonl");
-  return new Log(placeholderRecord, placeholderFile, { user: schema({ fields: [placeholderRecord.fields.title] }) });
-};
-const addNotes = async (log: Log, count: number): Promise<void> => {
-  for (let index = 0; index < count; index++) await log.add({ title: `note ${index}` }, "user");
-};
-
-test("fillPlaceholders fills render and schema, empties diff and records the watch", async () => {
-  const log = placeholderLog();
-  await addNotes(log, 3);
-  const filled = await fillPlaceholders("A {{placeholder-test.user}} B {{placeholder-test.user.schema}} C {{placeholder-test.user.diff}} D", "/repo");
-  expect(filled.text).toBe(`A ${await log.render("user")} B ${log.describe("user")} C  D`);
-  expect(filled.watch).toEqual({ repo: "/repo", diffs: [{ log: "placeholder-test", schema: "user" }], seen: { "placeholder-test": 3 } });
-});
-
-test("fillPlaceholders rejects an invalid placeholder naming it", async () => {
-  placeholderLog();
-  for (const written of ["{{nobody.user}}", "{{placeholder-test.nobody}}", "{{placeholder-test.user.other}}"]) {
-    const failure = await fillPlaceholders(`x ${written} y`, "/repo").catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(MemoryStoreError);
-    expect((failure as Error).message).toContain(written);
-  }
-});
-
-test("logDiffs answers the diff since the later of seenBefore and the render", async () => {
-  const log = placeholderLog();
-  await addNotes(log, 3);
-  const watch = { repo: "/repo", diffs: [{ log: "placeholder-test", schema: "user" }], seen: { "placeholder-test": 1 } };
-  const first = await logDiffs(watch, {});
-  expect(first.text).toBe(`# placeholder-test\n${await log.diff("user", 1)}`);
-  expect(first.logs["placeholder-test"]).toEqual({ from_seq: 1, to_seq: 3 });
-  const second = await logDiffs(watch, { "placeholder-test": 2 });
-  expect(second.text).toBe(`# placeholder-test\n${await log.diff("user", 2)}`);
-  expect(second.logs["placeholder-test"]).toEqual({ from_seq: 2, to_seq: 3 });
-  expect(await logDiffs(watch, { "placeholder-test": 3 })).toEqual({ text: "", logs: { "placeholder-test": { from_seq: 3, to_seq: 3 } } });
 });
