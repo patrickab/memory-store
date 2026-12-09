@@ -15,7 +15,7 @@ const readText = promisify(readFile);
 const appendText = promisify(appendFile);
 const LOCK_WAIT_MS = 30_000;
 
-type FieldKind = "line" | "text" | "number" | "priority" | "choice" | "lines";
+type FieldKind = "line" | "text" | "number" | "priority" | "choice" | "lines" | "boolean" | "json";
 type FieldOptions = { describe?: string; editable?: boolean; required?: boolean; nullable?: boolean; initial?: unknown };
 /** The value type of a field, widened by null when its options say `nullable: true`. */
 type Typed<Value, Options extends FieldOptions> = Options extends { nullable: true } ? Value | null : Value;
@@ -67,6 +67,25 @@ export const priority = <O extends FieldOptions>(options = {} as O): Field<Typed
 export function choice<const Options extends readonly string[], O extends FieldOptions = {}>(options: Options, fieldOptions = {} as O): Field<Typed<Options[number], O>> {
   if (options.length === 0) throw new MemoryStoreError("invalid", "choice needs at least one option");
   return field<Typed<Options[number], O>>("choice", undefined, (value) => options.includes(value as string), fieldOptions, options);
+}
+export const boolean = <O extends FieldOptions>(options = {} as O): Field<Typed<boolean, O>> => field("boolean", false, (value) => typeof value === "boolean", options);
+/** Any JSON value, stored as itself; `T` is the caller's claim and is not checked. No default: a missing value is refused. */
+export function json<T = unknown>(options: FieldOptions & { nullable: true }): Field<T | null>;
+export function json<T = unknown>(options?: FieldOptions): Field<T>;
+export function json<T = unknown>(options: FieldOptions = {}): Field<T> {
+  return field<T>("json", undefined, isJsonValue, options);
+}
+
+/** True when `value` survives `JSON.parse(JSON.stringify(value))` unchanged. */
+function isJsonValue(value: unknown): boolean {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  // `every` skips holes, which a round trip turns into null.
+  if (Array.isArray(value)) return Object.keys(value).length === value.length && value.every(isJsonValue);
+  if (typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  const isPlainObject = prototype === Object.prototype || prototype === null;
+  return isPlainObject && Object.values(value).every(isJsonValue);
 }
 
 type Fields = Record<string, Field>;
@@ -136,11 +155,14 @@ type SchemaOptions = {
 export function schema(options: SchemaOptions): Schema & { bind(owner: AnyRecord): void } {
   let owner: AnyRecord | undefined;
   const visible = options.fields;
-  const show = (value: unknown): string => (Array.isArray(value) ? value.join(", ") : String(value));
+  const show = (shown: Field, value: unknown): string => {
+    if (shown.kind === "json") return JSON.stringify(value);
+    return Array.isArray(value) ? value.join(", ") : String(value);
+  };
   const renderItem = (item: Item): string => {
     const hasTitle = owner !== undefined && "title" in owner.fields;
     const heading = hasTitle ? `## ${item.title as string} (${item.id}, seq ${item.seq})` : `## ${item.id} (seq ${item.seq})`;
-    const body = visible.filter((shown) => shown.kind !== "priority" && shown.name !== "title").map((shown) => `- ${shown.name}: ${show(item[shown.name])}`);
+    const body = visible.filter((shown) => shown.kind !== "priority" && shown.name !== "title").map((shown) => `- ${shown.name}: ${show(shown, item[shown.name])}`);
     return [heading, ...body].join("\n");
   };
   const orderedForRender = (items: Item[]): Item[] => {
@@ -149,8 +171,9 @@ export function schema(options: SchemaOptions): Schema & { bind(owner: AnyRecord
     return priorityField ? items.toSorted((a, b) => (b[priorityField.name] as number) - (a[priorityField.name] as number)) : items;
   };
   const describeAction = (action: Action): string | undefined => {
-    const visibleData = Object.entries(action.data ?? {}).filter(([fieldName]) => visible.some((shown) => shown.name === fieldName && shown.kind !== "priority"));
-    const changes = visibleData.map(([fieldName, value]) => `${fieldName}: ${show(value)}`).join("; ");
+    const shownField = (fieldName: string): Field | undefined => visible.find((shown) => shown.name === fieldName && shown.kind !== "priority");
+    const visibleData = Object.entries(action.data ?? {}).filter(([fieldName]) => shownField(fieldName) !== undefined);
+    const changes = visibleData.map(([fieldName, value]) => `${fieldName}: ${show(shownField(fieldName) as Field, value)}`).join("; ");
     const because = action.reason === undefined ? "" : ` (reason: ${action.reason})`;
     switch (action.op) {
       case "add": return `seq ${action.seq} add ${action.id} by ${action.by}: ${changes}${because}`;

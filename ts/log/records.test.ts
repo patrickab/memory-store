@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemoryStore, listMemories } from "../store/index.ts";
 import type { MemoryStoreError } from "../util.ts";
-import { Log, Role, StaleEdit, choice, line, lines as linesField, number, priority, record, schema, text, type Action, type Fold } from "./index.ts";
+import { Log, Role, StaleEdit, boolean, choice, json, line, lines as linesField, number, priority, record, schema, text, type Action, type Fold, type Item } from "./index.ts";
 
 const idea = record("idea", {
   describe: "An idea to build.",
@@ -314,3 +314,58 @@ test("concurrent adds with a fold end at the full fold; a folded log in a memory
   const listing = await listMemories("proj", "run", { root });
   expect([listing.memories, listing.documents]).toEqual([[], []]);
 }, 30_000);
+
+type Plan = { steps: { name: string; done: boolean }[]; owner: string | null };
+const decided = record("decided", {
+  describe: "An item with boolean and json fields.",
+  fields: { done: boolean(), plan: json<Plan>(), draft: json<Plan>({ nullable: true }), meta: json({ initial: { tags: [] } }) },
+});
+const decidedLog = (): Log<typeof decided.fields> =>
+  new Log(decided, file, { user: schema({ fields: [decided.fields.done, decided.fields.plan, decided.fields.draft], ops: ["add", "edit", "list"] }) });
+const plan: Plan = { steps: [{ name: "a", done: false }], owner: null };
+
+type IsExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const assertType = <Condition extends true>(): Condition | undefined => undefined;
+assertType<IsExact<Item<typeof decided.fields>["plan"], Plan>>();
+assertType<IsExact<Item<typeof decided.fields>["draft"], Plan | null>>();
+assertType<IsExact<Item<typeof decided.fields>["done"], boolean>>();
+
+test("boolean accepts only true and false and defaults to false on add", async () => {
+  const log = decidedLog();
+  expect(await log.add({ plan }, "user")).toMatchObject({ done: false });
+  expect(await log.add({ plan, done: true }, "user")).toMatchObject({ done: true });
+  for (const done of ["yes", 0, 1, null]) await expect(log.add({ plan, done } as never, "user")).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("done") });
+});
+
+test("json accepts JSON values and refuses values a JSON round trip changes", async () => {
+  const log = decidedLog();
+  for (const value of [plan, [1, "two", [null, { deep: { deeper: [true] } }]], null, "text", 0, false]) {
+    const added = await log.add({ plan: value as Plan }, "user");
+    expect((await decidedLog().get(added.id))?.plan).toEqual(value as Plan);
+  }
+  for (const value of [undefined, Number.NaN, () => 1, new Date(), { nested: undefined }, [Number.POSITIVE_INFINITY]]) {
+    await expect(log.add({ plan: value as never }, "user")).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("plan") });
+  }
+  const item = await log.add({ plan }, "user");
+  await expect(log.edit(item.id, { plan: new Date() as never }, "user", item.seq)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("plan") });
+});
+
+test("a missing json field is refused on add unless it has an initial or is nullable", async () => {
+  const log = decidedLog();
+  await expect(log.add({}, "user")).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("plan") });
+  expect(await log.add({ plan }, "user")).toMatchObject({ draft: null, meta: { tags: [] } });
+});
+
+test("the .jsonl line holds the json value itself, not a string", async () => {
+  await decidedLog().add({ plan, done: true }, "user");
+  expect((await lines()).at(-1)?.data).toEqual({ plan, done: true, draft: null, meta: { tags: [] } });
+});
+
+test("a schema renders and diffs boolean as true/false and json as one-line JSON", async () => {
+  const log = decidedLog();
+  const item = await log.add({ done: true, plan }, "user");
+  await log.edit(item.id, { done: false, draft: plan }, "user", item.seq);
+  const planText = JSON.stringify(plan);
+  expect(await log.render("user")).toBe(`## ${item.id} (seq 2)\n- done: false\n- plan: ${planText}\n- draft: ${planText}`);
+  expect(await log.diff("user", 0)).toBe(`seq 1 add ${item.id} by user: done: true; plan: ${planText}; draft: null\nseq 2 edit ${item.id} by user: done: false; draft: ${planText}`);
+});
