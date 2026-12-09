@@ -34,6 +34,23 @@ async function makeStore(folder: string, directories: string[] = []): Promise<vo
   await writeFile(join(folder, MARKER), JSON.stringify({ directories }));
 }
 
+/** Run `action` with environment variables set (undefined = unset), restoring them afterwards. */
+function withEnvironment(variables: Record<string, string | undefined>, action: () => void): void {
+  const previous = Object.fromEntries(Object.keys(variables).map((name) => [name, process.env[name]]));
+  const assign = (values: Record<string, string | undefined>): void => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  try {
+    assign(variables);
+    action();
+  } finally {
+    assign(previous);
+  }
+}
+
 test("splitPath splits valid paths into segments", () => {
   const table: [string, string[]][] = [
     ["auth", ["auth"]],
@@ -60,16 +77,46 @@ test("defaultRoot and resolveRoot follow MEMORY_STORE_ROOT and expand ~", () => 
     expect(defaultRoot()).toBe(temp);
     process.env.MEMORY_STORE_ROOT = "~/x";
     expect(defaultRoot()).toBe(join(homedir(), "x"));
-    process.env.MEMORY_STORE_ROOT = "";
-    expect(defaultRoot()).toBe(join(homedir(), ".pi", "memory_store"));
-    delete process.env.MEMORY_STORE_ROOT;
-    expect(defaultRoot()).toBe(join(homedir(), ".pi", "memory_store"));
-    expect(resolveRoot(undefined)).toBe(defaultRoot());
+    withEnvironment({ NODE_ENV: "production" }, () => {
+      process.env.MEMORY_STORE_ROOT = "";
+      expect(defaultRoot()).toBe(join(homedir(), ".pi", "memory_store"));
+      delete process.env.MEMORY_STORE_ROOT;
+      expect(defaultRoot()).toBe(join(homedir(), ".pi", "memory_store"));
+      expect(resolveRoot(undefined)).toBe(defaultRoot());
+    });
     expect(resolveRoot("~/y")).toBe(join(homedir(), "y"));
     expect(resolveRoot("rel/dir")).toBe("rel/dir");
   } finally {
     if (old === undefined) delete process.env.MEMORY_STORE_ROOT;
     else process.env.MEMORY_STORE_ROOT = old;
+  }
+});
+
+test("a test run refuses the real root, other runs resolve it as before", () => {
+  const realRoot = join(homedir(), ".pi", "memory_store");
+  const table: { memoryStoreRoot: string | undefined; explicitRoot: string | undefined; resolved: string }[] = [
+    { memoryStoreRoot: undefined, explicitRoot: undefined, resolved: realRoot },
+    { memoryStoreRoot: "", explicitRoot: undefined, resolved: realRoot },
+    { memoryStoreRoot: realRoot, explicitRoot: undefined, resolved: realRoot },
+    { memoryStoreRoot: "~/.pi/memory_store", explicitRoot: undefined, resolved: realRoot },
+    { memoryStoreRoot: temp, explicitRoot: realRoot, resolved: realRoot },
+    { memoryStoreRoot: temp, explicitRoot: "~/.pi/memory_store", resolved: realRoot },
+    { memoryStoreRoot: temp, explicitRoot: undefined, resolved: temp },
+    { memoryStoreRoot: undefined, explicitRoot: temp, resolved: temp },
+  ];
+  for (const nodeEnvironment of ["test", "production"]) {
+    for (const { memoryStoreRoot, explicitRoot, resolved } of table) {
+      const isRefused = nodeEnvironment === "test" && resolved === realRoot;
+      const calls = explicitRoot === undefined
+        ? [() => defaultRoot(), () => resolveRoot(undefined)]
+        : [() => resolveRoot(explicitRoot)];
+      withEnvironment({ NODE_ENV: nodeEnvironment, MEMORY_STORE_ROOT: memoryStoreRoot }, () => {
+        for (const call of calls) {
+          if (isRefused) expect(call).toThrow(expect.objectContaining({ code: "refused" }));
+          else expect(call()).toBe(resolved);
+        }
+      });
+    }
   }
 });
 

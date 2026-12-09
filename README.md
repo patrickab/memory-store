@@ -6,7 +6,7 @@ File-based memory for agents. Facts live in JSON files, documents in markdown, l
 
 | Term | Meaning |
 |---|---|
-| **root** | Directory everything lives in. `--root`, else `MEMORY_STORE_ROOT`, else `~/.pi/memory_store`. A leading `~` is expanded. |
+| **root** | Directory everything lives in. `--root`, else `MEMORY_STORE_ROOT`, else `~/.pi/memory_store`. A leading `~` is expanded. In a test run (`NODE_ENV=test`, set by `bun test`) the real root `~/.pi/memory_store` is refused with `refused`, so tests pass their own root. |
 | **memory_store** | Folder in the root marked by a `.memory_store` file, addressed by relative path (`user`, `my-project/run-1`). Can be nested. |
 | **declared directory** | Subfolder of a memory_store, declared on creation (`map`, `handoffs`). Writes go only to the top level or into a declared directory. |
 | **memory** | Fact list `<path>.json` with a description, addressed without extension (`map/auth`). |

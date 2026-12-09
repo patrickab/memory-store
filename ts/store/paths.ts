@@ -17,13 +17,30 @@ function expandHome(path: string): string {
   return path;
 }
 
+const REAL_ROOT = join(homedir(), ".pi", "memory_store");
+
+function isTestRun(): boolean {
+  return process.env.NODE_ENV === "test";
+}
+
+/** Refuse the real root in a test run, so a test cannot write into it by missing its own root. */
+function refuseRealRootInTestRun(root: string): string {
+  if (isTestRun() && resolve(root) === REAL_ROOT) {
+    throw new MemoryStoreError(
+      "refused",
+      `the real root ${REAL_ROOT} is refused in a test run: a test must pass its own root (options.root, --root or MEMORY_STORE_ROOT)`,
+    );
+  }
+  return root;
+}
+
 export function defaultRoot(): string {
   const env = process.env.MEMORY_STORE_ROOT;
-  return env ? expandHome(env) : join(homedir(), ".pi", "memory_store");
+  return refuseRealRootInTestRun(env ? expandHome(env) : REAL_ROOT);
 }
 
 export function resolveRoot(root: string | undefined): string {
-  return root !== undefined ? expandHome(root) : defaultRoot();
+  return root !== undefined ? refuseRealRootInTestRun(expandHome(root)) : defaultRoot();
 }
 
 /** A value as an error message shows it: JSON, `undefined` when absent. */
