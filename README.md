@@ -28,7 +28,7 @@ File-based memory for agents. Facts live in JSON files, documents in markdown, l
 ## CLI
 
 ```
-memory-store [--root <dir>] create <memory_store> [<dir>...]
+memory-store [--root <dir>] create [--brainstorm] <memory_store> [<dir>...]
 memory-store [--root <dir>] ls [<memory_store> [<path>]]
 memory-store [--root <dir>] read [--no-ids] <memory_store> <path>...
 memory-store [--root <dir>] apply <memory_store> [--ops <json>]
@@ -36,8 +36,8 @@ memory-store -h | --help
 ```
 
 - Options may stand anywhere; `--name value` and `--name=value` both work
-- `create`: idempotent, creates parents and declares the directories
-- `ls` without a memory_store lists the memory_stores of the root; with one it lists the folder's memories (`.json`), documents (`.md`) and logs (`.jsonl`, size and mtime only)
+- `create`: idempotent, creates parents and declares the directories; `--brainstorm` marks the store as a brainstorm store (sticky, no way to clear it; the output line ends ` · brainstorm`)
+- `ls` without a memory_store lists the memory_stores of the root and names the brainstorm ones on a `brainstorms:` line; with one it lists the folder's memories (`.json`), documents (`.md`) and logs (`.jsonl`, a `logs:` section with size and mtime only)
 - `read`: memories with `[id]` per fact (`--no-ids` omits them), documents verbatim
 - `apply`: a JSON list of ops from `--ops`, else stdin; one result line per op
 
@@ -80,8 +80,8 @@ Another Bun repository depends on it in its `package.json`, by git or by local p
 
 **Store**
 - `defaultRoot`, `StoreOptions` (`{ root? }`): root resolution, options of every call
-- `createMemoryStore`: create a memory_store and declare directories
-- `listMemories`, `renderList`: the listing and its text as `ls` prints it
+- `createMemoryStore`: create a memory_store and declare directories; option `brainstorm: true` marks it (kept in `.memory_store`, sticky), `CreatedMemoryStore.brainstorm` tells
+- `listMemories`, `renderList`: the listing and its text as `ls` prints it; the listing carries `brainstorms` (the marked ones of `memoryStores`) and `logs` (`LogEntry`: `path` with `.jsonl`, `bytes`, `modified`; content never read)
 - `readMemory`: one memory's description and active facts
 - `readDocument`: one document's text exactly as stored
 - Failures: every failed read throws `MemoryStoreError` with a `code`; only `not_found` means the memory or document is absent, `memory_store_missing`, `invalid_path`, `undeclared_directory` and `corrupt` are different facts
@@ -92,11 +92,12 @@ Another Bun repository depends on it in its `package.json`, by git or by local p
 
 **Log primitive**
 - `record`: a record type with named fields
-- `line`, `text`, `number`, `lines`, `priority`, `refs`, `choice`: field builders
+- `line`, `text`, `number`, `lines`, `priority`, `choice`, `boolean`, `json`: field builders; `boolean` holds `true`/`false` (default `false`), `json<T>()` any JSON-round-trippable value (no default unless `initial` or `nullable`, `T` is not checked)
 - `schema`: the operations an agent may run on a record
-- `Log`: one `.jsonl` log; append actions, `state()` gives the current items; optional fourth constructor argument `{ fold }` and `folded()` give the folded state with its seq, kept in `<base>.fold` beside the log, written under the append's lock, rebuilt from the log when missing, of another version or behind; deleting the file is safe
-- `Role`, `StaleEdit`: agent roles over logs with one generated tool each, the conflict error of an outdated edit
-- Types: `Field`, `Item`, `RecordType`, `Op`, `Action`, `Fold`, `SchemaOp`, `Schema`, `RecordTool`
+- `Log`: one `.jsonl` log; append actions, `state()` gives the current items; optional fourth constructor argument `{ fold }` and `folded()` give the folded state with its seq, kept in `<base>.fold` beside the log, written under the append's lock, rebuilt from the log when missing, of another version or behind; deleting the file is safe; `appendWith(decide, by)` calls `decide({ items, seq, fold })` once under the log's lock and appends the returned `Change[]` (`add`, `remove`, `event`) all or nothing: `null` or `[]` writes nothing, an invalid change or a throwing `decide` writes nothing and throws; `decide` must not write to the same log
+- `Role`: an agent role over logs, described by its generated tool (`Role.tool(name)`)
+- `StaleEdit`: the conflict error of an outdated edit
+- Types: `Field`, `Item`, `RecordType`, `Op`, `Action`, `Fold`, `Change`, `LogView`, `SchemaOp`, `Schema`, `RecordTool`
 
 **Locks and files**
 - `withLock`, `lockFile`, `unlockFile`, `lockHeld`, `procStart`: pid lock files (`<pid> <start time>`, Linux `/proc`); a stale lock is taken over, a live one is `busy`
