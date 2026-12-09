@@ -190,7 +190,7 @@ describe("applyMemoryOps", () => {
     expect(await readJson(file)).toEqual({ description: "M", facts: [] });
     expect(await readMemory("p", "m", { root })).toEqual({ description: "M", facts: [] });
     const listed = await listMemories("p", "", { root });
-    expect(JSON.stringify(listed)).toContain('"facts":0');
+    expect(listed.memories).toEqual(expect.arrayContaining([expect.objectContaining({ path: "m", description: "M", facts: 0 })]));
     expect(errors(await applyMemoryOps("p", [{ op: "add", path: "m", text: "again" }], { root }))).toEqual([null]);
   });
 

@@ -10,7 +10,7 @@ File-based memory for agents. Facts live in JSON files, documents in markdown, l
 | **memory_store** | Folder in the root marked by a `.memory_store` file, addressed by relative path (`user`, `my-project/run-1`). Can be nested. |
 | **declared directory** | Subfolder of a memory_store, declared on creation (`map`, `handoffs`). Writes go only to the top level or into a declared directory. |
 | **memory** | Fact list `<path>.json` with a description, addressed without extension (`map/auth`). |
-| **fact** | One entry of a memory: random id (`k3f`), text, timestamps. `update` keeps the id and replaces the text, `retire` removes the fact. |
+| **fact** | One entry of a memory: random id (`k3f`), text, timestamps. `update` keeps the id and replaces the text, `retire` deletes the fact. |
 | **document** | Markdown `<path>.md`, addressed with extension (`run/contract.md`). |
 | **log** | Append-only JSON lines `<path>.jsonl` of typed records, with `<path>.lock` beside it. The state is replayed from the `.jsonl` alone. |
 
